@@ -81,4 +81,8 @@ const instrParts=()=>instructions.split(/\s*·\s*/).map(x=>x.trim()).filter(Bool
 function instrBox(){return '<div class="checkout-box"><h3>Delivery instructions <span class="optional">Optional</span></h3><div class="instr-chips">'+INSTR_CHIPS.map((c,i)=>'<button type="button" class="instr-chip'+(instrParts().includes(c)?' on':'')+'" aria-pressed="'+instrParts().includes(c)+'" onclick="toggleInstr('+i+')">'+esc(c)+'</button>').join('')+'</div><textarea id="instr" class="instr-text" maxlength="200" rows="3" placeholder="Name or unit # for the bag, allergies, anything the courier should know…" aria-label="Delivery instructions" oninput="instructions=this.value;syncChips()">'+esc(instructions)+'</textarea><div class="instr-count"><span id="instrCount">'+instructions.length+'</span>/200</div></div>'}
 function syncChips(){const p=instrParts();document.querySelectorAll('.instr-chip').forEach((b,i)=>{const on=p.includes(INSTR_CHIPS[i]);b.classList.toggle('on',on);b.setAttribute('aria-pressed',on)});const c=document.getElementById('instrCount');if(c)c.textContent=instructions.length}
 function toggleInstr(i){const c=INSTR_CHIPS[i];let p=instrParts();p=p.includes(c)?p.filter(x=>x!==c):[...p,c];instructions=p.join(' · ').slice(0,200);const t=document.getElementById('instr');if(t)t.value=instructions;syncChips()}
+
+/* ---- Live clock in the kiosk header ---- */
+function tickClock(){const d=new Date(),c=document.getElementById('liveClock');if(!c)return;c.querySelector('b').textContent=d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});c.querySelector('small').textContent=d.toLocaleDateString([],{weekday:'short',month:'short',day:'numeric'})}
+tickClock();setInterval(tickClock,1000);
 if(!loadHandoff())home();
