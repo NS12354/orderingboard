@@ -55,7 +55,7 @@ function bumpNeighbors(){if(Math.random()<.5){const i=Math.floor(Math.random()*R
 
 /* ---- Idle attract loop ---- */
 const SLIDES=[['chaat','Chaat Corner'],['harvest','sweetgreen'],['poke','Oke Poke'],['butter-chicken','Chaat Corner'],['salmon-poke','Oke Poke'],['biryani','Chaat Corner']];
-const IDLE_MS=30000;let idleTimer=null,slideTimer=null,slide=0;
+const IDLE_MS=7000;let idleTimer=null,slideTimer=null,slide=0;
 const attract=document.createElement('div');attract.className='attract';attract.setAttribute('role','button');attract.setAttribute('aria-label','Tap to start ordering');
 attract.innerHTML='<div class="attract-brand">RESIDENT DINING</div><div class="attract-photos">'+SLIDES.map(([f,n],i)=>'<div class="slide'+(i?'':' on')+'" style="background-image:url(assets/'+f+'.jpg)"><span class="slide-name">'+esc(n)+'</span></div>').join('')+'<div class="slide-dots">'+SLIDES.map((x,i)=>'<i'+(i?'':' class="on"')+'></i>').join('')+'</div></div><div class="attract-copy"><div class="attract-free">FREE DELIVERY</div><div class="attract-sub">Dinner from neighborhood favorites, dropped at your lobby</div><div class="attract-drop" id="attractDrop"></div></div><div class="attract-tap"><span class="pulse"></span>Tap anywhere to order</div>';
 screen.append(attract);
