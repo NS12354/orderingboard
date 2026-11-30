@@ -93,6 +93,7 @@ select:focus,input:focus{outline:2px solid var(--series);outline-offset:1px}
 .actions{display:flex;gap:10px;align-items:center;margin-top:16px;flex-wrap:wrap}
 .actions .spacer{flex:1}
 main[hidden]{display:none}
+.tag.st-paid{background:color-mix(in srgb,var(--good) 18%,transparent);color:var(--good);border-color:transparent}.tag.st-pending{color:var(--warn)}.tag.st-expired,.tag.st-failed,.tag.st-refunded{text-decoration:line-through}
 .form label.switch{flex-direction:row;align-items:center;font-weight:500}
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--surface);padding:9px 16px;border-radius:9px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:60}
 #toast.show{opacity:1}
@@ -201,7 +202,7 @@ document.addEventListener('mousemove',e=>{const t=e.target.closest('[data-tip]')
 
 function kpis(k,f){
   const conv=k.sessions?Math.round(100*f.ordered/k.sessions):0;
-  const tiles=[['Orders',k.orders,k.items+' items'],['Order value',money(k.revenue),'simulated payment'],['Sessions',k.sessions,k.wakeups+' woke the idle screen'],['Conversion',conv+'%','sessions → order'],['Avg session',dur(k.avg_session_s||0),'first to last touch'],['Touches',k.taps.toLocaleString(),'all taps'],['Abandoned',k.abandoned,'reset after 2 min idle']];
+  const tiles=[['Orders',k.orders,k.items+' items'],['Order value',money(k.revenue),'paid + simulated'],['Sessions',k.sessions,k.wakeups+' woke the idle screen'],['Conversion',conv+'%','sessions → order'],['Avg session',dur(k.avg_session_s||0),'first to last touch'],['Touches',k.taps.toLocaleString(),'all taps'],['Abandoned',k.abandoned,'reset after 2 min idle']];
   $('#kpis').innerHTML=tiles.map(([l,v,s])=>'<div class="kpi"><div class="label">'+l+'</div><div class="value">'+esc(v)+'</div><div class="sub">'+esc(s)+'</div></div>').join('');
 }
 function funnel(f){
@@ -246,7 +247,7 @@ function heatmap(views,pts){
 }
 function orders(rows){
   if(!rows.length){$('#orders').innerHTML='<div class="empty">No orders yet in this range. They appear here as soon as someone places one.</div>';return}
-  $('#orders').innerHTML='<table><thead><tr><th>Time</th><th>Order</th><th>Restaurant</th><th>Items</th><th>Delivery</th><th>Via</th><th class="num">Total</th></tr></thead><tbody>'+rows.map(o=>'<tr><td title="'+esc(new Date(o.ts).toLocaleString())+'">'+clock(o.ts)+'<div class="muted" style="font-size:11px">'+ago(o.ts)+'</div></td><td>'+esc(o.order_code)+'</td><td>'+esc(o.restaurant_name)+'</td><td>'+(o.items||[]).map(i=>esc(i.qty+' × '+i.item)).join('<br>')+(o.instructions?'<div class="muted" style="font-size:12px">“'+esc(o.instructions)+'”</div>':'')+'</td><td>'+(o.delivery==='scheduled'&&o.drop_at?'Drop '+new Date(o.drop_at).toLocaleString([],{weekday:'short',hour:'numeric',minute:'2-digit'}):'ASAP')+'</td><td><span class="tag">'+esc(o.channel)+(o.mode==='demo'?' · demo':'')+'</span></td><td class="num">'+money(o.total)+'</td></tr>').join('')+'</tbody></table>';
+  $('#orders').innerHTML='<table><thead><tr><th>Time</th><th>Order</th><th>Restaurant</th><th>Items</th><th>Delivery</th><th>Via</th><th class="num">Total</th></tr></thead><tbody>'+rows.map(o=>'<tr><td title="'+esc(new Date(o.ts).toLocaleString())+'">'+clock(o.ts)+'<div class="muted" style="font-size:11px">'+ago(o.ts)+'</div></td><td>'+esc(o.order_code)+'</td><td>'+esc(o.restaurant_name)+'</td><td>'+(o.items||[]).map(i=>esc(i.qty+' × '+i.item)).join('<br>')+(o.instructions?'<div class="muted" style="font-size:12px">“'+esc(o.instructions)+'”</div>':'')+'</td><td>'+(o.delivery==='scheduled'&&o.drop_at?'Drop '+new Date(o.drop_at).toLocaleString([],{weekday:'short',hour:'numeric',minute:'2-digit'}):'ASAP')+'</td><td><span class="tag">'+esc(o.channel)+(o.mode==='demo'?' · demo':'')+'</span> <span class="tag st-'+esc(o.status)+'">'+esc({placed:'simulated',paid:'paid',pending:'awaiting payment',expired:'expired',failed:'failed',refunded:'refunded'}[o.status]||o.status)+'</span></td><td class="num">'+money(o.total)+'</td></tr>').join('')+'</tbody></table>';
 }
 function feed(rows){
   if(!rows.length){$('#feed').innerHTML='<div class="empty">Waiting for activity…</div>';return}

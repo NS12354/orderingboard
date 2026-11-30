@@ -3,7 +3,8 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dashboard": "node --env-file=.env dashboard/server.mjs"
+    "dashboard": "node --env-file=.env dashboard/server.mjs",
+    "stripe:setup": "node --env-file=.env scripts/stripe-setup.mjs"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.0.0"

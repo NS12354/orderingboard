@@ -31,9 +31,9 @@ async function summary(q) {
           SELECT session_id, min(ts) AS a, max(ts) AS b FROM events
           WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND session_id IS NOT NULL GROUP BY session_id)
         SELECT
-          (SELECT count(*)::int FROM orders WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS orders,
-          (SELECT coalesce(sum(total),0)::float FROM orders WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS revenue,
-          (SELECT coalesce(sum(item_count),0)::int FROM orders WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS items,
+          (SELECT count(*)::int FROM orders WHERE status IN ('placed', 'paid') AND ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS orders,
+          (SELECT coalesce(sum(total),0)::float FROM orders WHERE status IN ('placed', 'paid') AND ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS revenue,
+          (SELECT coalesce(sum(item_count),0)::int FROM orders WHERE status IN ('placed', 'paid') AND ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS items,
           (SELECT count(*)::int FROM s) AS sessions,
           (SELECT coalesce(round(avg(extract(epoch FROM b - a)))::int,0) FROM s WHERE b > a) AS avg_session_s,
           (SELECT count(*)::int FROM events WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND kind = 'tap') AS taps,
@@ -45,7 +45,7 @@ async function summary(q) {
           count(DISTINCT session_id) FILTER (WHERE kind = 'view' AND view IN ('menu','customize'))::int AS menu,
           count(DISTINCT session_id) FILTER (WHERE kind = 'add_to_cart')::int AS cart,
           count(DISTINCT session_id) FILTER (WHERE kind = 'view' AND view = 'checkout')::int AS checkout,
-          (SELECT count(DISTINCT coalesce(session_id, order_code))::int FROM orders WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS ordered
+          (SELECT count(DISTINCT coalesce(session_id, order_code))::int FROM orders WHERE status IN ('placed', 'paid') AND ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS ordered
         FROM events WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND session_id IS NOT NULL`,
     sql`SELECT extract(hour FROM ts AT TIME ZONE ${tz})::int AS h, count(*)::int AS n FROM orders
         WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) GROUP BY 1 ORDER BY 1`,
@@ -62,7 +62,7 @@ async function summary(q) {
         WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND kind = 'tap' AND view = ${view}
           AND x BETWEEN 0 AND 1 AND y BETWEEN 0 AND 1
         ORDER BY ts DESC LIMIT 5000`,
-    sql`SELECT ts, order_code, channel, mode, restaurant_name, delivery, drop_at, item_count, total, items, instructions
+    sql`SELECT ts, order_code, channel, mode, status, restaurant_name, delivery, drop_at, item_count, total, items, instructions
         FROM orders WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) ORDER BY ts DESC LIMIT 50`,
     sql`SELECT ts, mode, kind, view, target, device_id FROM events
         WHERE mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND kind <> 'tap' ORDER BY ts DESC LIMIT 30`,
