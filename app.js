@@ -90,11 +90,11 @@ tickClock();setInterval(tickClock,1000);
    Turns on automatically on a vertical (portrait) monitor, with ?kiosk, or via the Focus screen button.
    Browsers only allow full screen after a tap, so a "Tap to start" prompt covers the screen until then. ?demo forces the lobby view. */
 const QS=new URLSearchParams(location.search),KIOSK_URL=QS.has('kiosk'),DEMO_URL=QS.has('demo'),BOOT=Date.now();let wakeLock=null,cursorTimer=null,kioskChosen=false;
-const isPortraitScreen=()=>innerHeight>innerWidth&&innerWidth>=700;
+const isPortraitScreen=()=>innerHeight>innerWidth&&innerWidth>=480;
 const wantKiosk=()=>!document.body.classList.contains('mobilemode')&&(KIOSK_URL||kioskChosen||(!DEMO_URL&&isPortraitScreen()));
-const nativeFull=()=>innerWidth>=screen.width-2&&innerHeight>=screen.height-2;
+const nativeFull=()=>matchMedia('(display-mode: fullscreen)').matches||matchMedia('(display-mode: standalone)').matches||(innerWidth>=screen.width-2&&innerHeight>=screen.height-2);
 const isFull=()=>!!document.fullscreenElement||nativeFull();
-const fsPrompt=document.createElement('div');fsPrompt.className='fs-prompt';fsPrompt.setAttribute('role','button');fsPrompt.setAttribute('aria-label','Tap to start full screen');fsPrompt.innerHTML='<div class="fs-card"><div class="fs-icon">⛶</div><div class="fs-title">Tap anywhere to start</div><div class="fs-sub">Opens the ordering board full screen</div></div>';document.body.append(fsPrompt);
+const fsPrompt=document.createElement('div');fsPrompt.className='fs-prompt';fsPrompt.setAttribute('role','button');fsPrompt.setAttribute('aria-label','Tap to start full screen');fsPrompt.innerHTML='<div class="fs-card"><div class="fs-icon">⛶</div><div class="fs-title">Tap or press OK to start</div><div class="fs-sub">Opens the ordering board full screen</div></div>';document.body.append(fsPrompt);
 async function keepAwake(){try{if('wakeLock' in navigator&&document.visibilityState==='visible'&&!wakeLock){wakeLock=await navigator.wakeLock.request('screen');wakeLock.addEventListener('release',()=>{wakeLock=null})}}catch(e){}}
 function goFullscreen(){const el=document.documentElement;if(document.fullscreenElement||!el.requestFullscreen)return Promise.resolve();return el.requestFullscreen({navigationUI:'hide'}).catch(()=>{})}
 function hideCursorSoon(){document.body.classList.remove('hide-cursor');clearTimeout(cursorTimer);cursorTimer=setTimeout(()=>document.body.classList.add('hide-cursor'),3000)}
@@ -103,6 +103,7 @@ function enterKiosk(){kioskChosen=true;applyKioskMode();goFullscreen().then(appl
 fsPrompt.addEventListener('pointerdown',e=>{e.preventDefault();e.stopPropagation();fsPrompt.classList.remove('show');goFullscreen().then(()=>{keepAwake();resetIdle()})});
 document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement)kioskChosen=false;applyKioskMode()});
 addEventListener('resize',()=>{clearTimeout(window._rz);window._rz=setTimeout(applyKioskMode,200)});
+document.addEventListener('keydown',e=>{if(fsPrompt.classList.contains('show')){fsPrompt.classList.remove('show');goFullscreen().then(()=>{keepAwake();resetIdle()});return}},{capture:true});
 document.addEventListener('keydown',e=>{if((e.key==='f'||e.key==='F')&&!/input|textarea/i.test(e.target.tagName)){document.fullscreenElement?document.exitFullscreen():enterKiosk()}});
 document.addEventListener('visibilitychange',()=>{if(document.body.classList.contains('kioskmode'))keepAwake()});
 document.addEventListener('contextmenu',e=>{if(document.body.classList.contains('kioskmode'))e.preventDefault()});
@@ -112,3 +113,4 @@ document.addEventListener('mousemove',()=>{if(document.body.classList.contains('
 setInterval(()=>{if(document.body.classList.contains('kioskmode')&&!document.fullscreenElement&&nativeFull()&&Date.now()-BOOT>6*3600e3&&attract.classList.contains('show')&&navigator.onLine)location.reload()},60000);
 if(!loadHandoff())home();
 applyKioskMode();
+if('serviceWorker' in navigator&&location.protocol==='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
