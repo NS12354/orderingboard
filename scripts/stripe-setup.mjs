@@ -6,11 +6,11 @@ import { spawnSync } from 'node:child_process';
 
 const SITE = process.env.SITE_URL || 'https://orderingboard.vercel.app';
 const key = process.env.STRIPE_SECRET_KEY;
-if (!key || !/^sk_(test|live)_/.test(key)) {
+if (!key || !/^(sk|rk)_(test|live)_/.test(key)) {
   console.error('Add STRIPE_SECRET_KEY=sk_test_... to .env first (Stripe Dashboard → Developers → API keys).');
   process.exit(1);
 }
-const mode = key.startsWith('sk_live_') ? 'LIVE' : 'test';
+const mode = /^(sk|rk)_live_/.test(key) ? 'LIVE' : 'test';
 const stripe = async (path, method = 'GET', body) => {
   const r = await fetch('https://api.stripe.com/v1/' + path, {
     method, headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/x-www-form-urlencoded' },

@@ -23,7 +23,7 @@ export default async function handler(req, res) {
     server_now: Date.now(),
     payments: {
       enabled: !!(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET),
-      mode: (process.env.STRIPE_SECRET_KEY || '').startsWith('sk_live_') ? 'live' : 'test',
+      mode: /^(sk|rk)_live_/.test(process.env.STRIPE_SECRET_KEY || '') ? 'live' : 'test',
     },
     location: loc && {
       id: loc.id, slug: loc.slug, name: loc.name, brand: loc.brand, address: loc.address,
