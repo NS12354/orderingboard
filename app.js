@@ -86,19 +86,29 @@ function toggleInstr(i){const c=INSTR_CHIPS[i];let p=instrParts();p=p.includes(c
 function tickClock(){const d=new Date(),c=document.getElementById('liveClock');if(!c)return;c.querySelector('b').textContent=d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});c.querySelector('small').textContent=d.toLocaleDateString([],{weekday:'short',month:'short',day:'numeric'})}
 tickClock();setInterval(tickClock,1000);
 
-/* ---- Production kiosk mode: ?kiosk URL or the Fullscreen button ---- */
-const KIOSK_URL=new URLSearchParams(location.search).has('kiosk'),BOOT=Date.now();let wakeLock=null,cursorTimer=null;
+/* ---- Production kiosk mode ----
+   Turns on automatically on a vertical (portrait) monitor, with ?kiosk, or via the Focus screen button.
+   Browsers only allow full screen after a tap, so a "Tap to start" prompt covers the screen until then. ?demo forces the lobby view. */
+const QS=new URLSearchParams(location.search),KIOSK_URL=QS.has('kiosk'),DEMO_URL=QS.has('demo'),BOOT=Date.now();let wakeLock=null,cursorTimer=null,kioskChosen=false;
+const isPortraitScreen=()=>innerHeight>innerWidth&&innerWidth>=700;
+const wantKiosk=()=>!document.body.classList.contains('mobilemode')&&(KIOSK_URL||kioskChosen||(!DEMO_URL&&isPortraitScreen()));
+const nativeFull=()=>innerWidth>=screen.width-2&&innerHeight>=screen.height-2;
+const isFull=()=>!!document.fullscreenElement||nativeFull();
+const fsPrompt=document.createElement('div');fsPrompt.className='fs-prompt';fsPrompt.setAttribute('role','button');fsPrompt.setAttribute('aria-label','Tap to start full screen');fsPrompt.innerHTML='<div class="fs-card"><div class="fs-icon">⛶</div><div class="fs-title">Tap anywhere to start</div><div class="fs-sub">Opens the ordering board full screen</div></div>';document.body.append(fsPrompt);
 async function keepAwake(){try{if('wakeLock' in navigator&&document.visibilityState==='visible'&&!wakeLock){wakeLock=await navigator.wakeLock.request('screen');wakeLock.addEventListener('release',()=>{wakeLock=null})}}catch(e){}}
-function goFullscreen(){const el=document.documentElement;if(!document.fullscreenElement&&el.requestFullscreen)el.requestFullscreen({navigationUI:'hide'}).catch(()=>{})}
-function enterKiosk(){document.body.classList.add('kioskmode');document.querySelector('.stage').classList.remove('zoom');goFullscreen();keepAwake();hideCursorSoon()}
+function goFullscreen(){const el=document.documentElement;if(document.fullscreenElement||!el.requestFullscreen)return Promise.resolve();return el.requestFullscreen({navigationUI:'hide'}).catch(()=>{})}
 function hideCursorSoon(){document.body.classList.remove('hide-cursor');clearTimeout(cursorTimer);cursorTimer=setTimeout(()=>document.body.classList.add('hide-cursor'),3000)}
-document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&!KIOSK_URL)document.body.classList.remove('kioskmode','hide-cursor')});
+function applyKioskMode(){const on=wantKiosk();document.body.classList.toggle('kioskmode',on);if(on){document.querySelector('.stage').classList.remove('zoom');keepAwake();hideCursorSoon()}else document.body.classList.remove('hide-cursor');fsPrompt.classList.toggle('show',on&&!isFull())}
+function enterKiosk(){kioskChosen=true;applyKioskMode();goFullscreen().then(applyKioskMode)}
+fsPrompt.addEventListener('pointerdown',e=>{e.preventDefault();e.stopPropagation();fsPrompt.classList.remove('show');goFullscreen().then(()=>{keepAwake();resetIdle()})});
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement)kioskChosen=false;applyKioskMode()});
+addEventListener('resize',()=>{clearTimeout(window._rz);window._rz=setTimeout(applyKioskMode,200)});
+document.addEventListener('keydown',e=>{if((e.key==='f'||e.key==='F')&&!/input|textarea/i.test(e.target.tagName)){document.fullscreenElement?document.exitFullscreen():enterKiosk()}});
 document.addEventListener('visibilitychange',()=>{if(document.body.classList.contains('kioskmode'))keepAwake()});
 document.addEventListener('contextmenu',e=>{if(document.body.classList.contains('kioskmode'))e.preventDefault()});
 document.addEventListener('gesturestart',e=>{if(document.body.classList.contains('kioskmode'))e.preventDefault()});
 document.addEventListener('mousemove',()=>{if(document.body.classList.contains('kioskmode'))hideCursorSoon()},{passive:true});
-document.addEventListener('pointerdown',()=>{if(KIOSK_URL){goFullscreen();keepAwake()}},{capture:true});
-if(KIOSK_URL&&!document.body.classList.contains('mobilemode')){document.body.classList.add('kioskmode');keepAwake();hideCursorSoon()}
-/* Pick up new deploys: after 6h uptime, reload while nobody is using it */
-setInterval(()=>{if(document.body.classList.contains('kioskmode')&&Date.now()-BOOT>6*3600e3&&attract.classList.contains('show')&&navigator.onLine)location.reload()},60000);
+/* Pick up new deploys after 6h uptime while idle. Skipped in page full screen, because a reload would drop it. */
+setInterval(()=>{if(document.body.classList.contains('kioskmode')&&!document.fullscreenElement&&nativeFull()&&Date.now()-BOOT>6*3600e3&&attract.classList.contains('show')&&navigator.onLine)location.reload()},60000);
 if(!loadHandoff())home();
+applyKioskMode();
