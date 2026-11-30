@@ -85,4 +85,20 @@ function toggleInstr(i){const c=INSTR_CHIPS[i];let p=instrParts();p=p.includes(c
 /* ---- Live clock in the kiosk header ---- */
 function tickClock(){const d=new Date(),c=document.getElementById('liveClock');if(!c)return;c.querySelector('b').textContent=d.toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});c.querySelector('small').textContent=d.toLocaleDateString([],{weekday:'short',month:'short',day:'numeric'})}
 tickClock();setInterval(tickClock,1000);
+
+/* ---- Production kiosk mode: ?kiosk URL or the Fullscreen button ---- */
+const KIOSK_URL=new URLSearchParams(location.search).has('kiosk'),BOOT=Date.now();let wakeLock=null,cursorTimer=null;
+async function keepAwake(){try{if('wakeLock' in navigator&&document.visibilityState==='visible'&&!wakeLock){wakeLock=await navigator.wakeLock.request('screen');wakeLock.addEventListener('release',()=>{wakeLock=null})}}catch(e){}}
+function goFullscreen(){const el=document.documentElement;if(!document.fullscreenElement&&el.requestFullscreen)el.requestFullscreen({navigationUI:'hide'}).catch(()=>{})}
+function enterKiosk(){document.body.classList.add('kioskmode');document.querySelector('.stage').classList.remove('zoom');goFullscreen();keepAwake();hideCursorSoon()}
+function hideCursorSoon(){document.body.classList.remove('hide-cursor');clearTimeout(cursorTimer);cursorTimer=setTimeout(()=>document.body.classList.add('hide-cursor'),3000)}
+document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&!KIOSK_URL)document.body.classList.remove('kioskmode','hide-cursor')});
+document.addEventListener('visibilitychange',()=>{if(document.body.classList.contains('kioskmode'))keepAwake()});
+document.addEventListener('contextmenu',e=>{if(document.body.classList.contains('kioskmode'))e.preventDefault()});
+document.addEventListener('gesturestart',e=>{if(document.body.classList.contains('kioskmode'))e.preventDefault()});
+document.addEventListener('mousemove',()=>{if(document.body.classList.contains('kioskmode'))hideCursorSoon()},{passive:true});
+document.addEventListener('pointerdown',()=>{if(KIOSK_URL){goFullscreen();keepAwake()}},{capture:true});
+if(KIOSK_URL&&!document.body.classList.contains('mobilemode')){document.body.classList.add('kioskmode');keepAwake();hideCursorSoon()}
+/* Pick up new deploys: after 6h uptime, reload while nobody is using it */
+setInterval(()=>{if(document.body.classList.contains('kioskmode')&&Date.now()-BOOT>6*3600e3&&attract.classList.contains('show')&&navigator.onLine)location.reload()},60000);
 if(!loadHandoff())home();
