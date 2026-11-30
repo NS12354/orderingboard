@@ -1,5 +1,6 @@
 #!/bin/bash
-# Opens the ordering board full screen in Chrome kiosk mode (no address bar, tabs or window frame).
+# Opens the ordering board full screen in Chrome (no address bar, tabs or window frame).
+# Uses --app + --start-fullscreen because Chrome on macOS ignores --kiosk.
 # Quit with Cmd+Q. Change URL below to point somewhere else.
 URL="https://orderingboard.vercel.app/?kiosk"
 
@@ -8,6 +9,9 @@ if [ ! -x "$CHROME" ]; then
   echo "Google Chrome not found in /Applications." >&2
   exit 1
 fi
+
+# Close any earlier kiosk window first.
+pkill -f "user-data-dir=$HOME/Library/Application Support/OrderingBoardKiosk" 2>/dev/null && sleep 1
 
 # A separate Chrome profile so kiosk mode works even while your normal Chrome is open.
 PROFILE="$HOME/Library/Application Support/OrderingBoardKiosk"
@@ -18,7 +22,8 @@ caffeinate -dimsu -w $$ &
 
 "$CHROME" \
   --user-data-dir="$PROFILE" \
-  --kiosk "$URL" \
+  --app="$URL" \
+  --start-fullscreen \
   --no-first-run \
   --no-default-browser-check \
   --noerrdialogs \

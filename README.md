@@ -25,7 +25,7 @@ Payments, restaurant fulfillment and delivery status are simulated. No credentia
 The QR code currently targets the hosted demonstration URL configured in app.js (BASE). Local previews work independently; phone QR checkout uses the hosted demo unless BASE is changed to a reachable deployment. The kiosk does not automatically sync cross-device payment status.
 
 ## Running on the kiosk display
-- **Best (no browser at all):** on the Mac driving the screen, double-click `Launch-Kiosk.command`. Chrome opens in kiosk mode at https://orderingboard.vercel.app/?kiosk with no address bar, tabs or window frame, using its own profile so it works even when normal Chrome is open. Quit with Cmd+Q.
+- **Best (no browser at all):** on the Mac driving the screen, double-click `Launch-Kiosk.command`. Chrome opens full screen as an app window at https://orderingboard.vercel.app/?kiosk with no address bar, tabs or window frame, using its own profile so it works even when normal Chrome is open. Quit with Cmd+Q.
 - **Quick:** open https://orderingboard.vercel.app/?kiosk in Chrome and tap the screen once to go full screen, or click **⛶ Fullscreen** in the demo header. Press Esc to exit.
 - Kiosk mode fills the display (designed for a portrait 1080×1920 screen; landscape screens get a centered column), keeps the screen awake, hides the mouse cursor after 3 seconds, blocks right-click and pinch-zoom, and reloads itself after 6 hours of uptime (only while the idle screen is showing) to pick up new deploys.
 - Set the display to portrait in System Settings → Displays → Rotation if it shows sideways.
