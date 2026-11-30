@@ -68,13 +68,45 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 .err{grid-column:span 12;background:#fde8e8;color:#8a1c1c;border:1px solid #f5c2c2;border-radius:12px;padding:12px 16px;display:none}
 #tip{position:fixed;pointer-events:none;z-index:50;background:var(--text);color:var(--surface);font-size:12px;padding:6px 9px;border-radius:7px;opacity:0;transition:opacity .1s;white-space:nowrap}
 @media (max-width:1000px){.span-8,.span-7,.span-6,.span-5,.span-4{grid-column:span 12}header{padding:12px 16px}main{padding:16px}}
+.tabs{display:inline-flex;gap:4px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:3px}
+.tabs button{border:0;background:none;font:inherit;font-size:13px;color:var(--text-2);padding:6px 12px;border-radius:8px;cursor:pointer}
+.tabs button.on{background:var(--brand);color:var(--surface);font-weight:600}
+select,input[type=text],input[type=number],input[type=time]{font:inherit;font-size:13px;color:var(--text);background:var(--surface);border:1px solid var(--border);border-radius:8px;padding:6px 9px}
+select:focus,input:focus{outline:2px solid var(--series);outline-offset:1px}
+.btn{font:inherit;font-size:13px;font-weight:600;border:0;border-radius:9px;background:var(--brand);color:var(--surface);padding:8px 14px;cursor:pointer}
+.btn.small{padding:6px 10px;font-size:12px}.btn.ghost{background:none;border:1px solid var(--border);color:var(--text-2)}.btn.danger{background:none;border:1px solid #e3a5a5;color:#b42318}
+.btn:disabled{opacity:.5;cursor:default}
+.loc{display:block;width:100%;text-align:left;border:1px solid var(--border);background:var(--surface-2);border-radius:10px;padding:10px 12px;margin-bottom:8px;cursor:pointer;font:inherit;color:var(--text)}
+.loc.on{border-color:var(--series);box-shadow:0 0 0 1px var(--series)}
+.loc b{display:block;font-size:14px}.loc span{font-size:12px;color:var(--text-3)}
+.form{display:grid;grid-template-columns:1fr 1fr;gap:12px 16px}
+.form label{display:flex;flex-direction:column;gap:5px;font-size:12px;color:var(--text-2);font-weight:600}
+.form .full{grid-column:1/-1}
+.rest{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:start;border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:8px;background:var(--surface-2)}
+.rest.off{opacity:.55}
+.rest .nm b{display:block}.rest .nm span{font-size:12px;color:var(--text-3)}
+.drops{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;align-items:center}
+.drops .t{display:inline-flex;align-items:center;gap:2px}
+.drops .t button,.order button{border:1px solid var(--border);background:var(--surface);color:var(--text-2);border-radius:6px;cursor:pointer;font-size:12px;padding:3px 7px}
+.order{display:flex;flex-direction:column;gap:4px}
+.switch{display:inline-flex;align-items:center;gap:8px;font-size:13px;color:var(--text-2);font-weight:500}
+.actions{display:flex;gap:10px;align-items:center;margin-top:16px;flex-wrap:wrap}
+.actions .spacer{flex:1}
+main[hidden]{display:none}
+.form label.switch{flex-direction:row;align-items:center;font-weight:500}
+#toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--surface);padding:9px 16px;border-radius:9px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:60}
+#toast.show{opacity:1}
+.err.show{display:block}
+code{font-size:12px}
 </style>
 </head>
 <body>
 <header>
-  <h1>Ordering Board Analytics <small>localhost</small></h1>
+  <h1>Ordering Board <small>localhost</small></h1>
+  <nav class="tabs" role="tablist"><button data-tab="analytics" role="tab">Analytics</button><button data-tab="locations" role="tab">Locations &amp; devices</button></nav>
   <span class="live" id="live"><i></i><span id="liveText">Connecting…</span></span>
-  <div class="filters">
+  <div class="filters" id="analyticsFilters">
+    <select id="locFilter" aria-label="Location"><option value="">All locations</option></select>
     <div class="seg" id="range" role="group" aria-label="Date range">
       <button data-v="today" class="on">Today</button><button data-v="7d">7 days</button><button data-v="30d">30 days</button><button data-v="all">All time</button>
     </div>
@@ -83,7 +115,7 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
     </div>
   </div>
 </header>
-<main>
+<main id="analytics">
   <div class="err" id="err"></div>
   <section class="span-12 kpis" id="kpis" aria-label="Key numbers"></section>
 
@@ -132,13 +164,26 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
     <div id="devices"></div>
   </section>
 </main>
+<main id="locationsView" hidden>
+  <div class="err" id="locErr"></div>
+  <section class="card span-4">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px"><h2 style="margin:0">Locations</h2><button class="btn small" id="addLoc">+ Add location</button></div>
+    <div id="locList"></div>
+  </section>
+  <section class="card span-8" id="locEditor"></section>
+  <section class="card span-12">
+    <h2>Kiosks &amp; devices</h2><p class="hint">Every screen that has opened the board. Assign each kiosk to a location; it switches within a minute. Phones from QR checkouts also appear here.</p>
+    <div id="deviceList" style="overflow:auto"></div>
+  </section>
+</main>
+<div id="toast" role="status"></div>
 <div id="tip" role="tooltip"></div>
 <script>
 const $=s=>document.querySelector(s);
 const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const money=n=>'$'+(+n||0).toFixed(2);
 const tz=Intl.DateTimeFormat().resolvedOptions().timeZone;
-let state={range:'today',modes:'real',view:'home'};
+let state={range:'today',modes:'real',view:'home',loc:'',tab:'analytics'};
 try{Object.assign(state,JSON.parse(localStorage.getItem('ob_dash')||'{}'))}catch(e){}
 const save=()=>{try{localStorage.setItem('ob_dash',JSON.stringify(state))}catch(e){}};
 const VIEW_NAMES={attract:'Idle screen',home:'Home',menu:'Menu',customize:'Item options',cart:'Cart',checkout:'QR checkout',mobileCheckout:'Phone checkout',payment_confirmed:'Payment confirmed',orders:'My order',help:'Help'};
@@ -209,11 +254,11 @@ function feed(rows){
 }
 function devices(rows){
   if(!rows.length){$('#devices').innerHTML='<div class="empty">No devices have sent data in this range.</div>';return}
-  $('#devices').innerHTML='<table><thead><tr><th>Device</th><th>Type</th><th>Last seen</th><th class="num">Events</th></tr></thead><tbody>'+rows.map(d=>'<tr><td><code>'+esc(d.device_id)+'</code></td><td><span class="tag">'+esc(d.mode)+'</span></td><td>'+ago(d.last_seen)+'</td><td class="num">'+d.events.toLocaleString()+'</td></tr>').join('')+'</tbody></table>';
+  $('#devices').innerHTML='<table><thead><tr><th>Device</th><th>Location</th><th>Type</th><th>Last seen</th><th class="num">Events</th></tr></thead><tbody>'+rows.map(d=>'<tr><td>'+(d.label?'<b>'+esc(d.label)+'</b><br>':'')+'<code>'+esc(d.device_id)+'</code></td><td>'+esc(d.location||'—')+'</td><td><span class="tag">'+esc(d.mode)+'</span></td><td>'+ago(d.last_seen)+'</td><td class="num">'+d.events.toLocaleString()+'</td></tr>').join('')+'</tbody></table>';
 }
 async function load(){
   try{
-    const q=new URLSearchParams({range:state.range,modes:state.modes,view:state.view,tz});
+    const q=new URLSearchParams({range:state.range,modes:state.modes,view:state.view,tz,loc:state.loc||''});
     const r=await fetch('/api/summary?'+q);const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
     $('#err').style.display='none';
     kpis(d.kpi,d.funnel);funnel(d.funnel);byRestaurant(d.byRestaurant);
@@ -223,7 +268,58 @@ async function load(){
     $('#live').classList.toggle('on',!!on);$('#liveText').textContent=last?(on?'Live · last activity '+ago(last):'Last activity '+ago(last)):'No activity yet';
   }catch(e){$('#err').style.display='block';$('#err').textContent='Could not load data: '+e.message;$('#live').classList.remove('on');$('#liveText').textContent='Offline'}
 }
-load();setInterval(load,10000);
+/* ---------- Tabs ---------- */
+function showTab(t){state.tab=t;save();history.replaceState(null,'','#'+t);document.querySelectorAll('.tabs button').forEach(b=>{b.classList.toggle('on',b.dataset.tab===t);b.setAttribute('aria-selected',b.dataset.tab===t)});$('#analytics').hidden=t!=='analytics';$('#locationsView').hidden=t!=='locations';$('#analyticsFilters').style.visibility=t==='analytics'?'visible':'hidden';$('#live').style.visibility=t==='analytics'?'visible':'hidden';if(t==='locations')loadLocations();else load()}
+document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
+$('#locFilter').onchange=e=>{state.loc=e.target.value;save();load()};
+const toast=t=>{const e=$('#toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2200)};
+async function api(path,method='GET',body){const r=await fetch(path,{method,headers:body?{'Content-Type':'application/json'}:{},body:body?JSON.stringify(body):undefined});const d=await r.json().catch(()=>({}));if(!r.ok)throw Error(d.error||('HTTP '+r.status));return d}
+
+/* ---------- Locations & devices ---------- */
+let L={locations:[],devices:[],catalog:[]},editing=null,draft=null,dirty=false;
+const TZS=(()=>{let all=[];try{all=Intl.supportedValuesOf('timeZone')}catch(e){}const common=['America/Los_Angeles','America/Denver','America/Phoenix','America/Chicago','America/New_York','America/Anchorage','Pacific/Honolulu'];return [...common,...all.filter(z=>!common.includes(z))]})();
+const tzLabel=z=>{try{const n=new Date().toLocaleTimeString([],{timeZone:z,hour:'numeric',minute:'2-digit'});return z.replace(/_/g,' ')+' — now '+n}catch(e){return z}};
+function fillLocFilter(){const sel=$('#locFilter'),cur=state.loc;sel.innerHTML='<option value="">All locations</option>'+L.locations.map(l=>'<option value="'+l.id+'">'+esc(l.name)+'</option>').join('');sel.value=L.locations.some(l=>String(l.id)===String(cur))?cur:''}
+async function loadLocations(keep){try{L=await api('/api/locations');$('#locErr').classList.remove('show');fillLocFilter();if(!keep||!editing){const first=L.locations.find(l=>l.id===editing?.id)||L.locations[0];if(first&&!dirty)edit(first)}renderLocList();renderDevices()}catch(e){$('#locErr').textContent='Could not load locations: '+e.message;$('#locErr').classList.add('show')}}
+function renderLocList(){$('#locList').innerHTML=L.locations.map(l=>'<button class="loc'+(editing&&editing.id===l.id?' on':'')+'" data-id="'+l.id+'"><b>'+esc(l.name)+(l.active?'':' <span class="tag">paused</span>')+'</b><span>'+esc(l.timezone.replace(/_/g,' '))+' · '+l.restaurants.length+' restaurant'+(l.restaurants.length===1?'':'s')+' · '+l.device_count+' kiosk'+(l.device_count===1?'':'s')+'</span></button>').join('')||'<div class="empty">No locations yet.</div>';document.querySelectorAll('#locList .loc').forEach(b=>b.onclick=()=>{if(dirty&&!confirm('Discard unsaved changes?'))return;edit(L.locations.find(l=>l.id===+b.dataset.id))})}
+function edit(loc){dirty=false;editing=loc||null;draft=JSON.parse(JSON.stringify(loc||{name:'',brand:'RESIDENT DINING',address:'',timezone:Intl.DateTimeFormat().resolvedOptions().timeZone,cutoff_min:30,active:true,restaurants:L.catalog.map(c=>({r:c.r,drops:['12:00','18:00']}))}));renderEditor();renderLocList()}
+$('#addLoc').onclick=()=>{if(dirty&&!confirm('Discard unsaved changes?'))return;edit(null)};
+function renderEditor(){
+  const d=draft,isNew=!editing;const on=new Set(d.restaurants.map(x=>x.r));
+  const ordered=[...d.restaurants.map(x=>L.catalog.find(c=>c.r===x.r)).filter(Boolean),...L.catalog.filter(c=>!on.has(c.r))];
+  $('#locEditor').innerHTML='<h2>'+(isNew?'New location':'Edit location')+'</h2><p class="hint">'+(isNew?'Create a building or lobby, then assign kiosks to it below.':'Changes reach this location\'s kiosks within a minute.')+'</p>'+
+  '<div class="form"><label>Location name<input type="text" id="f_name" value="'+esc(d.name)+'" placeholder="e.g. Quincy — Main lobby" maxlength="80"></label>'+
+  '<label>Header text on the kiosk<input type="text" id="f_brand" value="'+esc(d.brand)+'" maxlength="40"></label>'+
+  '<label class="full">Address<input type="text" id="f_address" value="'+esc(d.address||'')+'" placeholder="Building address (optional)" maxlength="200"></label>'+
+  '<label>Time zone<select id="f_tz">'+TZS.map(z=>'<option value="'+z+'"'+(z===d.timezone?' selected':'')+'>'+esc(tzLabel(z))+'</option>').join('')+'</select></label>'+
+  '<label>Ordering closes before each drop (minutes)<input type="number" id="f_cut" min="0" max="240" value="'+d.cutoff_min+'"></label>'+
+  '<label class="full switch"><input type="checkbox" id="f_active"'+(d.active?' checked':'')+'> Location active</label></div>'+
+  '<h2 style="margin-top:18px">Restaurants on this kiosk</h2><p class="hint">Tick to show, use the arrows to set the order on the home screen, and set each lobby drop time. Times are in the location\'s time zone.</p>'+
+  ordered.map(c=>{const x=d.restaurants.find(y=>y.r===c.r),idx=d.restaurants.indexOf(x);return '<div class="rest'+(x?'':' off')+'"><input type="checkbox" data-toggle="'+c.r+'"'+(x?' checked':'')+' aria-label="Show '+esc(c.name)+'" style="margin-top:3px"><div class="nm"><b>'+esc(c.name)+'</b><span>'+esc(c.type)+'</span>'+(x?'<div class="drops">'+x.drops.map((t,k)=>'<span class="t"><input type="time" value="'+t+'" data-r="'+c.r+'" data-k="'+k+'"><button data-del="'+c.r+':'+k+'" aria-label="Remove time">✕</button></span>').join('')+'<button class="btn ghost small" data-add="'+c.r+'">+ Drop time</button></div>':'')+'</div>'+(x?'<div class="order"><button data-up="'+idx+'" aria-label="Move up"'+(idx===0?' disabled':'')+'>▲</button><button data-down="'+idx+'" aria-label="Move down"'+(idx===d.restaurants.length-1?' disabled':'')+'>▼</button></div>':'<span></span>')+'</div>'}).join('')+
+  '<div class="actions"><button class="btn" id="saveLoc">'+(isNew?'Create location':'Save changes')+'</button>'+(isNew?'':'<a class="btn ghost" target="_blank" rel="noopener" href="https://orderingboard.vercel.app/?kiosk&loc='+encodeURIComponent(editing.slug)+'">Preview kiosk ↗</a>')+'<span class="spacer"></span>'+(!isNew&&editing.slug!=='default'?'<button class="btn danger" id="delLoc">Delete</button>':'')+'</div>';
+  const set=(k,v)=>{draft[k]=v;dirty=true};
+  $('#f_name').oninput=e=>set('name',e.target.value);$('#f_brand').oninput=e=>set('brand',e.target.value);$('#f_address').oninput=e=>set('address',e.target.value);
+  $('#f_tz').onchange=e=>set('timezone',e.target.value);$('#f_cut').oninput=e=>set('cutoff_min',+e.target.value);$('#f_active').onchange=e=>set('active',e.target.checked);
+  const ed=$('#locEditor');
+  ed.querySelectorAll('[data-toggle]').forEach(b=>b.onchange=()=>{const r=+b.dataset.toggle;if(b.checked)draft.restaurants.push({r,drops:['12:00','18:00']});else draft.restaurants=draft.restaurants.filter(x=>x.r!==r);dirty=true;renderEditor()});
+  ed.querySelectorAll('input[type=time]').forEach(i=>i.onchange=()=>{const x=draft.restaurants.find(y=>y.r===+i.dataset.r);x.drops[+i.dataset.k]=i.value;dirty=true});
+  ed.querySelectorAll('[data-del]').forEach(b=>b.onclick=()=>{const [r,k]=b.dataset.del.split(':').map(Number);draft.restaurants.find(y=>y.r===r).drops.splice(k,1);dirty=true;renderEditor()});
+  ed.querySelectorAll('[data-add]').forEach(b=>b.onclick=()=>{draft.restaurants.find(y=>y.r===+b.dataset.add).drops.push('18:00');dirty=true;renderEditor()});
+  ed.querySelectorAll('[data-up],[data-down]').forEach(b=>b.onclick=()=>{const i=+(b.dataset.up??b.dataset.down),j=b.dataset.up!=null?i-1:i+1,a=draft.restaurants;[a[i],a[j]]=[a[j],a[i]];dirty=true;renderEditor()});
+  $('#saveLoc').onclick=async()=>{const btn=$('#saveLoc');btn.disabled=true;try{const saved=isNew?await api('/api/locations','POST',draft):await api('/api/locations/'+editing.id,'PUT',draft);dirty=false;toast(isNew?'Location created':'Saved — kiosks update within a minute');await loadLocations(true);edit(L.locations.find(l=>l.id===saved.id))}catch(e){toast('Not saved: '+e.message);btn.disabled=false}};
+  const del=$('#delLoc');if(del)del.onclick=async()=>{if(!confirm('Delete "'+editing.name+'"? Its kiosks fall back to the default location. Past orders and activity are kept.'))return;try{await api('/api/locations/'+editing.id,'DELETE');dirty=false;editing=null;toast('Location deleted');await loadLocations()}catch(e){toast(e.message)}};
+}
+function renderDevices(){
+  if(!L.devices.length){$('#deviceList').innerHTML='<div class="empty">No kiosks yet. Open the board on a kiosk and it will appear here.</div>';return}
+  $('#deviceList').innerHTML='<table><thead><tr><th>Name</th><th>Device ID</th><th>Location</th><th>Last seen</th><th>Device</th></tr></thead><tbody>'+L.devices.map(d=>'<tr><td><input type="text" data-label="'+esc(d.device_id)+'" value="'+esc(d.label||'')+'" placeholder="e.g. Lobby kiosk 1" maxlength="60"></td><td><code>'+esc(d.device_id)+'</code></td><td><select data-dev="'+esc(d.device_id)+'"><option value="">Default location</option>'+L.locations.map(l=>'<option value="'+l.id+'"'+(l.id===d.location_id?' selected':'')+'>'+esc(l.name)+'</option>').join('')+'</select></td><td>'+ago(d.last_seen)+'</td><td class="muted" style="font-size:12px;max-width:260px">'+esc(/Android/.test(d.user_agent||'')?'Android':/iPhone|iPad/.test(d.user_agent||'')?'iPhone/iPad':/Mac/.test(d.user_agent||'')?'Mac':/Windows/.test(d.user_agent||'')?'Windows':'—')+'</td></tr>').join('')+'</tbody></table>';
+  const saveDev=async id=>{const loc=document.querySelector('[data-dev="'+CSS.escape(id)+'"]').value,label=document.querySelector('[data-label="'+CSS.escape(id)+'"]').value;try{await api('/api/devices/'+encodeURIComponent(id),'PUT',{location_id:loc||null,label});toast('Kiosk updated — it switches within a minute');loadLocations(true)}catch(e){toast(e.message)}};
+  document.querySelectorAll('[data-dev]').forEach(s=>s.onchange=()=>saveDev(s.dataset.dev));
+  document.querySelectorAll('[data-label]').forEach(i=>i.onchange=()=>saveDev(i.dataset.label));
+}
+addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
+api('/api/locations').then(d=>{L=d;fillLocFilter()}).catch(()=>{});
+if(['#analytics','#locations'].includes(location.hash))state.tab=location.hash.slice(1);
+showTab(state.tab||'analytics');setInterval(()=>{if(state.tab==='analytics')load()},10000);
 </script>
 </body>
 </html>

@@ -1,0 +1,30 @@
+// Kiosk configuration: which location this device belongs to, its time zone, restaurants and drop
+// schedule, plus the server clock so kiosks never depend on the device's own clock or time zone.
+// Locations and device assignments are edited in the local dashboard.
+import { sql, str, allow } from './_db.js';
+
+export default async function handler(req, res) {
+  if (!allow(req, res, ['GET'])) return;
+  const device = str(req.query.device, 64);
+  const slug = str(req.query.loc, 64);
+  let loc = null;
+  if (device) {
+    // register / touch the device, then use its assigned location
+    const [d] = await sql`
+      INSERT INTO devices (device_id, user_agent) VALUES (${device}, ${str(req.headers['user-agent'], 200)})
+      ON CONFLICT (device_id) DO UPDATE SET last_seen = now(), user_agent = EXCLUDED.user_agent
+      RETURNING location_id`;
+    if (d?.location_id && !slug) [loc] = await sql`SELECT * FROM locations WHERE id = ${d.location_id}`;
+  }
+  if (!loc && slug) [loc] = await sql`SELECT * FROM locations WHERE slug = ${slug}`;
+  if (!loc) [loc] = await sql`SELECT * FROM locations WHERE slug = 'default'`;
+  if (!loc) [loc] = await sql`SELECT * FROM locations ORDER BY id LIMIT 1`;
+  res.status(200).json({
+    server_now: Date.now(),
+    location: loc && {
+      id: loc.id, slug: loc.slug, name: loc.name, brand: loc.brand, address: loc.address,
+      timezone: loc.timezone, cutoff_min: loc.cutoff_min, restaurants: loc.restaurants, active: loc.active,
+      updated_at: loc.updated_at,
+    },
+  });
+}

@@ -10,13 +10,14 @@ export default async function handler(req, res) {
   const mode = MODES.has(o.mode) ? o.mode : 'demo';
   const [row] = await sql`
     INSERT INTO orders (order_code, device_id, session_id, mode, channel, restaurant, restaurant_name, delivery,
-                        drop_at, items, item_count, subtotal, total, instructions)
+                        drop_at, items, item_count, subtotal, total, instructions, location_id)
     VALUES (${str(o.order_code, 20) || 'LD-?'}, ${str(o.device_id, 64)}, ${str(o.session_id, 64)}, ${mode},
             ${o.channel === 'phone' ? 'phone' : 'kiosk'}, ${restaurant}, ${str(o.restaurant_name, 80) || '?'},
             ${o.delivery === 'instant' ? 'instant' : 'scheduled'},
             ${num(o.drop_at) ? new Date(num(o.drop_at)).toISOString() : null},
             ${JSON.stringify(items)}::jsonb, ${Math.max(0, Math.round(num(o.item_count) || 0))},
-            ${num(o.subtotal) || 0}, ${num(o.total)}, ${str(o.instructions, 200)})
+            ${num(o.subtotal) || 0}, ${num(o.total)}, ${str(o.instructions, 200)},
+            ${Number.isInteger(o.location_id) ? o.location_id : null})
     RETURNING id`;
   res.status(200).json({ ok: true, id: row.id });
 }

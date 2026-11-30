@@ -6,6 +6,7 @@ export default async function handler(req, res) {
   const b = readJson(req);
   const mode = MODES.has(b.mode) ? b.mode : 'demo';
   const device = str(b.device_id, 64);
+  const loc = Number.isInteger(b.location_id) ? b.location_id : null;
   if (!device || !Array.isArray(b.events) || !b.events.length) return res.status(400).json({ error: 'bad batch' });
   const rows = b.events.slice(0, 200).map(e => ({
     client_ts: num(e.t) ? new Date(num(e.t)).toISOString() : null,
@@ -18,8 +19,8 @@ export default async function handler(req, res) {
     data: e.data && typeof e.data === 'object' ? JSON.stringify(e.data).slice(0, 2000) : null,
   }));
   await sql`
-    INSERT INTO events (client_ts, device_id, session_id, mode, kind, view, x, y, target, data)
-    SELECT r.client_ts, ${device}, r.session_id, ${mode}, r.kind, r.view, r.x, r.y, r.target, r.data::jsonb
+    INSERT INTO events (client_ts, device_id, session_id, mode, kind, view, x, y, target, data, location_id)
+    SELECT r.client_ts, ${device}, r.session_id, ${mode}, r.kind, r.view, r.x, r.y, r.target, r.data::jsonb, ${loc}
     FROM jsonb_to_recordset(${JSON.stringify(rows)}::jsonb)
       AS r(client_ts timestamptz, session_id text, kind text, view text, x real, y real, target text, data text)`;
   res.status(200).json({ ok: true, stored: rows.length });

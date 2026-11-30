@@ -3,6 +3,7 @@
 // Reads DATABASE_URL from .env (never committed). Listens on 127.0.0.1 only.
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
+import vm from 'node:vm';
 import { neon } from '@neondatabase/serverless';
 
 if (!process.env.DATABASE_URL) {
@@ -19,6 +20,8 @@ async function summary(q) {
   const range = RANGES.hasOwnProperty(q.get('range')) ? q.get('range') : 'today';
   const modes = MODE_SETS[q.get('modes')] || MODE_SETS.real;
   const view = (q.get('view') || 'home').slice(0, 40);
+  const locParam = Number.parseInt(q.get('loc'), 10);
+  const loc = Number.isInteger(locParam) ? locParam : null;
   const [{ since }] = range === 'today'
     ? await sql`SELECT (date_trunc('day', now() AT TIME ZONE ${tz}) AT TIME ZONE ${tz}) AS since`
     : await sql`SELECT now() - ${RANGES[range]}::interval AS since`;
@@ -26,52 +29,156 @@ async function summary(q) {
   const [kpi, funnel, ordersByHour, tapsByHour, byRestaurant, targets, views, heat, recentOrders, feed, devices] = await Promise.all([
     sql`WITH s AS (
           SELECT session_id, min(ts) AS a, max(ts) AS b FROM events
-          WHERE ts >= ${since} AND mode = ANY(${modes}) AND session_id IS NOT NULL GROUP BY session_id)
+          WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND session_id IS NOT NULL GROUP BY session_id)
         SELECT
-          (SELECT count(*)::int FROM orders WHERE ts >= ${since} AND mode = ANY(${modes})) AS orders,
-          (SELECT coalesce(sum(total),0)::float FROM orders WHERE ts >= ${since} AND mode = ANY(${modes})) AS revenue,
-          (SELECT coalesce(sum(item_count),0)::int FROM orders WHERE ts >= ${since} AND mode = ANY(${modes})) AS items,
+          (SELECT count(*)::int FROM orders WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS orders,
+          (SELECT coalesce(sum(total),0)::float FROM orders WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS revenue,
+          (SELECT coalesce(sum(item_count),0)::int FROM orders WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS items,
           (SELECT count(*)::int FROM s) AS sessions,
           (SELECT coalesce(round(avg(extract(epoch FROM b - a)))::int,0) FROM s WHERE b > a) AS avg_session_s,
-          (SELECT count(*)::int FROM events WHERE ts >= ${since} AND mode = ANY(${modes}) AND kind = 'tap') AS taps,
-          (SELECT count(*)::int FROM events WHERE ts >= ${since} AND mode = ANY(${modes}) AND kind = 'session_start' AND target = 'attract_tap') AS wakeups,
-          (SELECT count(*)::int FROM events WHERE ts >= ${since} AND mode = ANY(${modes}) AND kind = 'abandoned') AS abandoned,
-          (SELECT max(ts) FROM events WHERE mode = ANY(${modes})) AS last_seen`,
+          (SELECT count(*)::int FROM events WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND kind = 'tap') AS taps,
+          (SELECT count(*)::int FROM events WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND kind = 'session_start' AND target = 'attract_tap') AS wakeups,
+          (SELECT count(*)::int FROM events WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND kind = 'abandoned') AS abandoned,
+          (SELECT max(ts) FROM events WHERE mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS last_seen`,
     sql`SELECT
           count(DISTINCT session_id)::int AS sessions,
           count(DISTINCT session_id) FILTER (WHERE kind = 'view' AND view IN ('menu','customize'))::int AS menu,
           count(DISTINCT session_id) FILTER (WHERE kind = 'add_to_cart')::int AS cart,
           count(DISTINCT session_id) FILTER (WHERE kind = 'view' AND view = 'checkout')::int AS checkout,
-          (SELECT count(DISTINCT coalesce(session_id, order_code))::int FROM orders WHERE ts >= ${since} AND mode = ANY(${modes})) AS ordered
-        FROM events WHERE ts >= ${since} AND mode = ANY(${modes}) AND session_id IS NOT NULL`,
+          (SELECT count(DISTINCT coalesce(session_id, order_code))::int FROM orders WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS ordered
+        FROM events WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND session_id IS NOT NULL`,
     sql`SELECT extract(hour FROM ts AT TIME ZONE ${tz})::int AS h, count(*)::int AS n FROM orders
-        WHERE ts >= ${since} AND mode = ANY(${modes}) GROUP BY 1 ORDER BY 1`,
+        WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) GROUP BY 1 ORDER BY 1`,
     sql`SELECT extract(hour FROM ts AT TIME ZONE ${tz})::int AS h, count(*)::int AS n FROM events
-        WHERE ts >= ${since} AND mode = ANY(${modes}) AND kind = 'tap' GROUP BY 1 ORDER BY 1`,
+        WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND kind = 'tap' GROUP BY 1 ORDER BY 1`,
     sql`SELECT restaurant_name AS name, count(*)::int AS orders, sum(total)::float AS revenue FROM orders
-        WHERE ts >= ${since} AND mode = ANY(${modes}) GROUP BY 1 ORDER BY 2 DESC`,
+        WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) GROUP BY 1 ORDER BY 2 DESC`,
     sql`SELECT target, view, count(*)::int AS n FROM events
-        WHERE ts >= ${since} AND mode = ANY(${modes}) AND kind = 'tap' AND target IS NOT NULL
+        WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND kind = 'tap' AND target IS NOT NULL
         GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 15`,
     sql`SELECT view, count(*)::int AS n FROM events
-        WHERE ts >= ${since} AND mode = ANY(${modes}) AND kind = 'tap' GROUP BY 1 ORDER BY 2 DESC`,
+        WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND kind = 'tap' GROUP BY 1 ORDER BY 2 DESC`,
     sql`SELECT x, y FROM events
-        WHERE ts >= ${since} AND mode = ANY(${modes}) AND kind = 'tap' AND view = ${view}
+        WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND kind = 'tap' AND view = ${view}
           AND x BETWEEN 0 AND 1 AND y BETWEEN 0 AND 1
         ORDER BY ts DESC LIMIT 5000`,
     sql`SELECT ts, order_code, channel, mode, restaurant_name, delivery, drop_at, item_count, total, items, instructions
-        FROM orders WHERE ts >= ${since} AND mode = ANY(${modes}) ORDER BY ts DESC LIMIT 50`,
+        FROM orders WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) ORDER BY ts DESC LIMIT 50`,
     sql`SELECT ts, mode, kind, view, target, device_id FROM events
-        WHERE mode = ANY(${modes}) AND kind <> 'tap' ORDER BY ts DESC LIMIT 30`,
-    sql`SELECT device_id, mode, max(ts) AS last_seen, count(*)::int AS events FROM events
-        WHERE ts >= ${since} AND mode = ANY(${modes}) GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20`,
+        WHERE mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND kind <> 'tap' ORDER BY ts DESC LIMIT 30`,
+    sql`SELECT e.device_id, e.mode, max(e.ts) AS last_seen, count(*)::int AS events, max(d.label) AS label, max(l.name) AS location
+        FROM events e LEFT JOIN devices d USING (device_id) LEFT JOIN locations l ON l.id = e.location_id
+        WHERE e.ts >= ${since} AND e.mode = ANY(${modes}) AND (${loc}::int IS NULL OR e.location_id = ${loc}) GROUP BY 1, 2 ORDER BY 3 DESC LIMIT 20`,
   ]);
-  return { since, range, tz, view, kpi: kpi[0], funnel: funnel[0], ordersByHour, tapsByHour, byRestaurant, targets, views, heat, recentOrders, feed, devices };
+  return { since, range, tz, view, loc, kpi: kpi[0], funnel: funnel[0], ordersByHour, tapsByHour, byRestaurant, targets, views, heat, recentOrders, feed, devices };
+}
+
+
+// ---------- Locations & devices management ----------
+async function restaurantCatalog() {
+  const src = await readFile(new URL('../menu-data.js', import.meta.url), 'utf8');
+  const ctx = {};
+  vm.runInNewContext(src + '\n;globalThis.__R = R;', ctx);
+  return ctx.__R.map((r, i) => ({ r: i, name: r.name, type: r.type, img: r.img, address: r.address }));
+}
+const TIME_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
+const validTz = tz => { try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; } };
+const slugify = t => String(t).toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'location';
+
+function cleanLocation(b, catalog) {
+  const errors = [];
+  const name = String(b.name || '').trim().slice(0, 80);
+  if (!name) errors.push('Name is required');
+  const timezone = String(b.timezone || '').trim();
+  if (!validTz(timezone)) errors.push('Pick a valid time zone');
+  const cutoff = Math.round(Number(b.cutoff_min));
+  if (!Number.isFinite(cutoff) || cutoff < 0 || cutoff > 240) errors.push('Order cutoff must be 0–240 minutes');
+  const seen = new Set();
+  const restaurants = (Array.isArray(b.restaurants) ? b.restaurants : []).filter(x => {
+    if (!catalog.some(c => c.r === x.r) || seen.has(x.r)) return false;
+    seen.add(x.r); return true;
+  }).map(x => ({ r: x.r, drops: [...new Set((x.drops || []).map(String).filter(t => TIME_RE.test(t)))].sort((a, b) => {
+    const m = t => { const [h, mm] = t.split(':').map(Number); return h * 60 + mm; }; return m(a) - m(b); }) }));
+  return {
+    errors,
+    value: {
+      name, timezone, cutoff_min: cutoff, restaurants,
+      brand: String(b.brand || 'RESIDENT DINING').trim().slice(0, 40) || 'RESIDENT DINING',
+      address: String(b.address || '').trim().slice(0, 200) || null,
+      active: b.active !== false,
+      slug: slugify(b.slug || name),
+    },
+  };
+}
+
+async function readBody(req) {
+  let raw = '';
+  for await (const c of req) { raw += c; if (raw.length > 100_000) throw Object.assign(new Error('too large'), { code: 413 }); }
+  try { return JSON.parse(raw || '{}'); } catch { throw Object.assign(new Error('bad json'), { code: 400 }); }
+}
+
+async function management(req, url) {
+  const p = url.pathname;
+  if (p === '/api/locations' && req.method === 'GET') {
+    const [locations, devices, catalog] = await Promise.all([
+      sql`SELECT l.*, (SELECT count(*)::int FROM devices d WHERE d.location_id = l.id) AS device_count FROM locations l ORDER BY l.id`,
+      sql`SELECT d.*, l.name AS location_name FROM devices d LEFT JOIN locations l ON l.id = d.location_id ORDER BY d.last_seen DESC`,
+      restaurantCatalog(),
+    ]);
+    return [200, { locations, devices, catalog }];
+  }
+  if (p === '/api/locations' && req.method === 'POST') {
+    const catalog = await restaurantCatalog();
+    const { errors, value: v } = cleanLocation(await readBody(req), catalog);
+    if (errors.length) return [400, { error: errors.join('. ') }];
+    let slug = v.slug;
+    for (let n = 2; (await sql`SELECT 1 FROM locations WHERE slug = ${slug}`).length; n++) slug = v.slug + '-' + n;
+    const [row] = await sql`INSERT INTO locations (slug, name, brand, address, timezone, cutoff_min, restaurants, active)
+      VALUES (${slug}, ${v.name}, ${v.brand}, ${v.address}, ${v.timezone}, ${v.cutoff_min}, ${JSON.stringify(v.restaurants)}::jsonb, ${v.active}) RETURNING *`;
+    return [200, row];
+  }
+  let m = p.match(/^\/api\/locations\/(\d+)$/);
+  if (m && req.method === 'PUT') {
+    const catalog = await restaurantCatalog();
+    const { errors, value: v } = cleanLocation(await readBody(req), catalog);
+    if (errors.length) return [400, { error: errors.join('. ') }];
+    const [row] = await sql`UPDATE locations SET name = ${v.name}, brand = ${v.brand}, address = ${v.address}, timezone = ${v.timezone},
+      cutoff_min = ${v.cutoff_min}, restaurants = ${JSON.stringify(v.restaurants)}::jsonb, active = ${v.active}, updated_at = now()
+      WHERE id = ${+m[1]} RETURNING *`;
+    return row ? [200, row] : [404, { error: 'not found' }];
+  }
+  if (m && req.method === 'DELETE') {
+    const [{ n }] = await sql`SELECT count(*)::int AS n FROM locations`;
+    if (n <= 1) return [400, { error: 'Keep at least one location' }];
+    const [row] = await sql`DELETE FROM locations WHERE id = ${+m[1]} AND slug <> 'default' RETURNING id`;
+    return row ? [200, { ok: true }] : [400, { error: 'The default location cannot be deleted' }];
+  }
+  m = p.match(/^\/api\/devices\/([A-Za-z0-9_-]{1,64})$/);
+  if (m && req.method === 'PUT') {
+    const b = await readBody(req);
+    const locId = b.location_id == null || b.location_id === '' ? null : Number.parseInt(b.location_id, 10);
+    if (locId != null && !(await sql`SELECT 1 FROM locations WHERE id = ${locId}`).length) return [400, { error: 'Unknown location' }];
+    const [row] = await sql`UPDATE devices SET location_id = ${locId}, label = ${String(b.label || '').trim().slice(0, 60) || null}
+      WHERE device_id = ${m[1]} RETURNING *`;
+    return row ? [200, row] : [404, { error: 'not found' }];
+  }
+  return null;
 }
 
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   try {
+    // Writes only from this dashboard page (blocks other websites from changing settings via localhost)
+    if (req.method !== 'GET') {
+      const origin = req.headers.origin || '';
+      if (!/^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(origin) || !(req.headers['content-type'] || '').includes('application/json'))
+        return res.writeHead(403).end('forbidden');
+    }
+    const managed = await management(req, url);
+    if (managed) {
+      res.writeHead(managed[0], { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      return res.end(JSON.stringify(managed[1]));
+    }
     if (url.pathname === '/api/summary') {
       const data = await summary(url.searchParams);
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
@@ -83,6 +190,7 @@ http.createServer(async (req, res) => {
     }
     res.writeHead(404).end('not found');
   } catch (e) {
+    if (e.code === 400 || e.code === 413) return res.writeHead(e.code, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: e.message }));
     console.error(e);
     res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: e.message }));
   }
