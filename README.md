@@ -30,3 +30,9 @@ The QR code currently targets the hosted demonstration URL configured in app.js 
 - On a landscape screen the lobby demo view (kiosk photo) shows instead; click **⛶ Focus screen** to go full screen. Add `?kiosk` to force the kiosk layout or `?demo` to force the demo view.
 - Kiosk mode keeps the screen awake, hides the mouse cursor after 3 seconds, and blocks right-click and pinch-zoom.
 - Set the display to portrait in System Settings → Displays → Rotation if it shows sideways.
+
+## Real data and the analytics dashboard
+- In kiosk mode (and on phone checkouts from the QR code) the board records real activity to a Neon Postgres database through the Vercel API in `api/`: every tap (position and element), screen views, add-to-cart, checkout, idle/abandon resets, and every order placed. Payments are still simulated.
+- "Neighbors ordered" counts on the kiosk are real orders for that drop. The desktop demo view keeps simulated numbers and its data is tagged `demo`.
+- Drop schedule follows the real clock: lunch 12:00 / 12:15 / 12:30 PM and dinner 6:15 / 6:30 / 6:45 PM, ordering closes 30 minutes before each drop. Edit `LUNCH_SHIFT` / `CUTOFF_MIN` in `app.js`, or the times in `menu-data.js`.
+- **Dashboard:** `npm install` once, then `npm run dashboard` and open http://localhost:4100. It needs `DATABASE_URL` in a local `.env` file (not committed). Refreshes every 10 seconds.

@@ -1,0 +1,11 @@
+{
+  "name": "orderingboard",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dashboard": "node --env-file=.env dashboard/server.mjs"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.0.0"
+  }
+}

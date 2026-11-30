@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Ordering Board Analytics</title>
+<style>
+:root{color-scheme:light;--bg:#f4f5f2;--surface:#ffffff;--surface-2:#f7f8f5;--border:#e3e6df;--text:#191919;--text-2:#5f665f;--text-3:#8a918a;--series:#257de0;--series-soft:#257de022;--grid:#eceee9;--good:#1f7a3f;--warn:#b45309;--brand:#193e2e}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){color-scheme:dark;--bg:#121412;--surface:#1b1e1b;--surface-2:#202420;--border:#2c312c;--text:#efefef;--text-2:#a3aaa3;--text-3:#7c847c;--series:#338ced;--series-soft:#338ced2e;--grid:#262a26;--good:#4ade80;--warn:#f59e0b;--brand:#9fd3b0}}
+:root[data-theme="dark"]{color-scheme:dark;--bg:#121412;--surface:#1b1e1b;--surface-2:#202420;--border:#2c312c;--text:#efefef;--text-2:#a3aaa3;--text-3:#7c847c;--series:#338ced;--series-soft:#338ced2e;--grid:#262a26;--good:#4ade80;--warn:#f59e0b;--brand:#9fd3b0}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:14px/1.45 Inter,system-ui,-apple-system,Segoe UI,Arial,sans-serif}
+header{position:sticky;top:0;z-index:5;background:var(--bg);border-bottom:1px solid var(--border);padding:14px 24px;display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center}
+h1{font-size:17px;margin:0;letter-spacing:-.01em}
+h1 small{font-weight:500;color:var(--text-3);margin-left:8px;font-size:13px}
+.live{display:inline-flex;align-items:center;gap:7px;font-size:12px;color:var(--text-2);background:var(--surface);border:1px solid var(--border);border-radius:99px;padding:4px 10px}
+.live i{width:8px;height:8px;border-radius:50%;background:var(--text-3)}
+.live.on i{background:var(--good);box-shadow:0 0 0 0 var(--good);animation:ping 1.8s infinite}
+@keyframes ping{0%{box-shadow:0 0 0 0 color-mix(in srgb,var(--good) 60%,transparent)}100%{box-shadow:0 0 0 7px transparent}}
+.filters{display:flex;flex-wrap:wrap;gap:10px;margin-left:auto}
+.seg{display:inline-flex;background:var(--surface);border:1px solid var(--border);border-radius:9px;padding:2px}
+.seg button{border:0;background:none;color:var(--text-2);font:inherit;font-size:13px;padding:5px 10px;border-radius:7px;cursor:pointer}
+.seg button.on{background:var(--brand);color:var(--surface)}
+main{padding:20px 24px 40px;max-width:1400px;margin:0 auto;display:grid;gap:16px;grid-template-columns:repeat(12,1fr)}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:16px 18px;min-width:0}
+.card h2{font-size:13px;font-weight:650;margin:0 0 2px}
+.card .hint{font-size:12px;color:var(--text-3);margin:0 0 12px}
+.span-12{grid-column:span 12}.span-8{grid-column:span 8}.span-7{grid-column:span 7}.span-6{grid-column:span 6}.span-5{grid-column:span 5}.span-4{grid-column:span 4}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
+.kpi{background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:14px 16px}
+.kpi .label{font-size:12px;color:var(--text-2)}
+.kpi .value{font-size:28px;font-weight:700;letter-spacing:-.02em;margin-top:2px;font-variant-numeric:tabular-nums}
+.kpi .sub{font-size:12px;color:var(--text-3)}
+.funnel .row{display:grid;grid-template-columns:150px 1fr 90px;align-items:center;gap:12px;padding:6px 0}
+.funnel .name{color:var(--text-2);font-size:13px}
+.track{height:22px;background:var(--surface-2);border-radius:5px;position:relative;overflow:hidden}
+.bar{position:absolute;left:0;top:0;bottom:0;background:var(--series);border-radius:0 4px 4px 0;min-width:2px}
+.funnel .num{text-align:right;font-variant-numeric:tabular-nums;font-size:13px}
+.funnel .num small{color:var(--text-3);margin-left:4px}
+.cols{display:flex;align-items:flex-end;gap:2px;height:140px;border-bottom:1px solid var(--border);padding-top:6px}
+.cols .c{flex:1;display:flex;flex-direction:column;justify-content:flex-end;height:100%;cursor:default}
+.cols .c span{display:block;background:var(--series);border-radius:4px 4px 0 0;min-height:0}
+.cols .c:hover span{filter:brightness(1.15)}
+.axis{display:flex;gap:2px;font-size:10px;color:var(--text-3);margin-top:4px}
+.axis span{flex:1;text-align:center}
+.heatwrap{display:flex;gap:18px;align-items:flex-start;flex-wrap:wrap}
+.heat{position:relative;width:min(100%,300px);aspect-ratio:9/16;border-radius:12px;overflow:hidden;background:var(--surface-2);border:1px solid var(--border)}
+.heat canvas{position:absolute;inset:0;width:100%;height:100%}
+.heat .zones{position:absolute;inset:0;pointer-events:none}
+.heat .zones div{position:absolute;left:0;right:0;border-color:var(--border);border-style:dashed;border-width:0;font-size:10px;color:var(--text-3);padding:3px 6px}
+.viewchips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:10px}
+.viewchips button{border:1px solid var(--border);background:var(--surface);color:var(--text-2);border-radius:99px;padding:4px 10px;font:inherit;font-size:12px;cursor:pointer}
+.viewchips button.on{background:var(--brand);color:var(--surface);border-color:var(--brand)}
+.legend{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--text-3);margin-top:10px}
+.legend .ramp{width:120px;height:8px;border-radius:4px;background:linear-gradient(90deg,var(--series-soft),var(--series))}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th{text-align:left;font-weight:600;color:var(--text-2);font-size:12px;padding:6px 8px;border-bottom:1px solid var(--border)}
+td{padding:7px 8px;border-bottom:1px solid var(--grid);vertical-align:top}
+td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
+.inline-bar{height:6px;border-radius:3px;background:var(--series);margin-top:4px}
+.tag{display:inline-block;font-size:11px;padding:1px 7px;border-radius:99px;background:var(--surface-2);border:1px solid var(--border);color:var(--text-2)}
+.feed{max-height:420px;overflow:auto}
+.feed .ev{display:grid;grid-template-columns:70px 1fr;gap:10px;padding:6px 0;border-bottom:1px solid var(--grid);font-size:13px}
+.feed .ev time{color:var(--text-3);font-variant-numeric:tabular-nums}
+.feed .ev b{font-weight:600}
+.muted{color:var(--text-3)}
+.empty{color:var(--text-3);font-size:13px;padding:18px 0;text-align:center}
+.err{grid-column:span 12;background:#fde8e8;color:#8a1c1c;border:1px solid #f5c2c2;border-radius:12px;padding:12px 16px;display:none}
+#tip{position:fixed;pointer-events:none;z-index:50;background:var(--text);color:var(--surface);font-size:12px;padding:6px 9px;border-radius:7px;opacity:0;transition:opacity .1s;white-space:nowrap}
+@media (max-width:1000px){.span-8,.span-7,.span-6,.span-5,.span-4{grid-column:span 12}header{padding:12px 16px}main{padding:16px}}
+</style>
+</head>
+<body>
+<header>
+  <h1>Ordering Board Analytics <small>localhost</small></h1>
+  <span class="live" id="live"><i></i><span id="liveText">Connecting…</span></span>
+  <div class="filters">
+    <div class="seg" id="range" role="group" aria-label="Date range">
+      <button data-v="today" class="on">Today</button><button data-v="7d">7 days</button><button data-v="30d">30 days</button><button data-v="all">All time</button>
+    </div>
+    <div class="seg" id="modes" role="group" aria-label="Source">
+      <button data-v="real" class="on" title="Kiosk + phone checkouts">Real use</button><button data-v="kiosk">Kiosk</button><button data-v="phone">Phone</button><button data-v="demo" title="Desktop demo view (testing)">Demo/testing</button><button data-v="all">All</button>
+    </div>
+  </div>
+</header>
+<main>
+  <div class="err" id="err"></div>
+  <section class="span-12 kpis" id="kpis" aria-label="Key numbers"></section>
+
+  <section class="card span-7">
+    <h2>Ordering funnel</h2><p class="hint">Sessions that reached each step. A session starts at the first touch and ends when the screen goes idle.</p>
+    <div class="funnel" id="funnel"></div>
+  </section>
+  <section class="card span-5">
+    <h2>Orders by restaurant</h2><p class="hint">Payments are simulated; orders are real customer actions.</p>
+    <div id="byRestaurant"></div>
+  </section>
+
+  <section class="card span-6">
+    <h2>Orders by hour</h2><p class="hint">Local time</p>
+    <div class="cols" id="ordersHour"></div><div class="axis" id="ordersAxis"></div>
+  </section>
+  <section class="card span-6">
+    <h2>Touches by hour</h2><p class="hint">Every tap on the screen, local time</p>
+    <div class="cols" id="tapsHour"></div><div class="axis" id="tapsAxis"></div>
+  </section>
+
+  <section class="card span-5">
+    <h2>Touch heatmap</h2><p class="hint">Where people tap, drawn on the portrait screen. Pick a screen:</p>
+    <div class="viewchips" id="viewchips"></div>
+    <div class="heatwrap">
+      <div class="heat"><canvas id="heat" width="450" height="800" aria-label="Touch heatmap"></canvas><div class="zones" id="zones"></div></div>
+    </div>
+    <div class="legend"><span>Fewer taps</span><span class="ramp"></span><span>More</span><span id="heatN" style="margin-left:auto"></span></div>
+  </section>
+  <section class="card span-7">
+    <h2>Most-tapped elements</h2><p class="hint">What people touch most, and on which screen</p>
+    <div id="targets"></div>
+  </section>
+
+  <section class="card span-8">
+    <h2>Recent orders</h2><p class="hint">Latest 50 in range</p>
+    <div id="orders" style="overflow:auto"></div>
+  </section>
+  <section class="card span-4">
+    <h2>Live activity</h2><p class="hint">Sessions, screens, carts and orders as they happen</p>
+    <div class="feed" id="feed"></div>
+  </section>
+
+  <section class="card span-12">
+    <h2>Devices</h2><p class="hint">Each kiosk or phone that sent data in range</p>
+    <div id="devices"></div>
+  </section>
+</main>
+<div id="tip" role="tooltip"></div>
+<script>
+const $=s=>document.querySelector(s);
+const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const money=n=>'$'+(+n||0).toFixed(2);
+const tz=Intl.DateTimeFormat().resolvedOptions().timeZone;
+let state={range:'today',modes:'real',view:'home'};
+try{Object.assign(state,JSON.parse(localStorage.getItem('ob_dash')||'{}'))}catch(e){}
+const save=()=>{try{localStorage.setItem('ob_dash',JSON.stringify(state))}catch(e){}};
+const VIEW_NAMES={attract:'Idle screen',home:'Home',menu:'Menu',customize:'Item options',cart:'Cart',checkout:'QR checkout',mobileCheckout:'Phone checkout',payment_confirmed:'Payment confirmed',orders:'My order',help:'Help'};
+const KIND_NAMES={session_start:'Session started',session_end:'Session ended',view:'Opened',add_to_cart:'Added to cart',order_placed:'Order placed',attract_show:'Went idle',abandoned:'Abandoned order reset',page_load:'Screen loaded'};
+const ago=ts=>{const s=Math.round((Date.now()-new Date(ts))/1000);return s<60?s+'s ago':s<3600?Math.round(s/60)+'m ago':s<86400?Math.round(s/3600)+'h ago':Math.round(s/86400)+'d ago'};
+const clock=ts=>new Date(ts).toLocaleTimeString([],{hour:'numeric',minute:'2-digit'});
+const dur=s=>s<60?s+'s':Math.floor(s/60)+'m '+(s%60)+'s';
+
+function segs(id,key){document.querySelectorAll('#'+id+' button').forEach(b=>{b.classList.toggle('on',b.dataset.v===state[key]);b.onclick=()=>{state[key]=b.dataset.v;save();segs(id,key);load()}})}
+segs('range','range');segs('modes','modes');
+
+// tooltip
+const tip=$('#tip');
+document.addEventListener('mousemove',e=>{const t=e.target.closest('[data-tip]');if(!t){tip.style.opacity=0;return}tip.textContent=t.dataset.tip;tip.style.opacity=1;const x=Math.min(e.clientX+12,innerWidth-tip.offsetWidth-8);tip.style.left=x+'px';tip.style.top=(e.clientY-34)+'px'});
+
+function kpis(k,f){
+  const conv=k.sessions?Math.round(100*f.ordered/k.sessions):0;
+  const tiles=[['Orders',k.orders,k.items+' items'],['Order value',money(k.revenue),'simulated payment'],['Sessions',k.sessions,k.wakeups+' woke the idle screen'],['Conversion',conv+'%','sessions → order'],['Avg session',dur(k.avg_session_s||0),'first to last touch'],['Touches',k.taps.toLocaleString(),'all taps'],['Abandoned',k.abandoned,'reset after 2 min idle']];
+  $('#kpis').innerHTML=tiles.map(([l,v,s])=>'<div class="kpi"><div class="label">'+l+'</div><div class="value">'+esc(v)+'</div><div class="sub">'+esc(s)+'</div></div>').join('');
+}
+function funnel(f){
+  const steps=[['Sessions',f.sessions],['Opened a menu',f.menu],['Added to cart',f.cart],['Reached checkout',f.checkout],['Ordered',f.ordered]];
+  const max=Math.max(1,f.sessions,f.ordered);
+  $('#funnel').innerHTML=steps.map(([n,v])=>{const pct=f.sessions?Math.round(100*v/f.sessions):0;return '<div class="row"><span class="name">'+n+'</span><div class="track" data-tip="'+n+': '+v+' ('+pct+'% of sessions)"><div class="bar" style="width:'+(100*v/max)+'%"></div></div><span class="num">'+v+'<small>'+pct+'%</small></span></div>'}).join('');
+}
+function hours(id,axisId,rows,label){
+  const m=new Map(rows.map(r=>[r.h,r.n]));const max=Math.max(1,...rows.map(r=>r.n));
+  $('#'+id).innerHTML=Array.from({length:24},(_,h)=>{const n=m.get(h)||0;const hl=new Date(2000,0,1,h).toLocaleTimeString([],{hour:'numeric'});return '<div class="c" data-tip="'+hl+': '+n+' '+label+'"><span style="height:'+(100*n/max)+'%"></span></div>'}).join('');
+  $('#'+axisId).innerHTML=Array.from({length:24},(_,h)=>'<span>'+(h%6===0?new Date(2000,0,1,h).toLocaleTimeString([],{hour:'numeric'}).replace(' ',''):'')+'</span>').join('');
+  if(!rows.length)$('#'+id).insertAdjacentHTML('beforeend','');
+}
+function byRestaurant(rows){
+  if(!rows.length){$('#byRestaurant').innerHTML='<div class="empty">No orders yet in this range.</div>';return}
+  const max=Math.max(...rows.map(r=>r.orders));
+  $('#byRestaurant').innerHTML='<table><thead><tr><th>Restaurant</th><th class="num">Orders</th><th class="num">Value</th></tr></thead><tbody>'+rows.map(r=>'<tr data-tip="'+esc(r.name)+': '+r.orders+' orders, '+money(r.revenue)+'"><td>'+esc(r.name)+'<div class="inline-bar" style="width:'+(100*r.orders/max)+'%"></div></td><td class="num">'+r.orders+'</td><td class="num">'+money(r.revenue)+'</td></tr>').join('')+'</tbody></table>';
+}
+function targets(rows){
+  if(!rows.length){$('#targets').innerHTML='<div class="empty">No touches yet in this range.</div>';return}
+  const max=Math.max(...rows.map(r=>r.n));
+  $('#targets').innerHTML='<table><thead><tr><th>Element</th><th>Screen</th><th class="num">Taps</th></tr></thead><tbody>'+rows.map(r=>'<tr><td>'+esc(r.target)+'<div class="inline-bar" style="width:'+(100*r.n/max)+'%"></div></td><td><span class="tag">'+esc(VIEW_NAMES[r.view]||r.view||'?')+'</span></td><td class="num">'+r.n+'</td></tr>').join('')+'</tbody></table>';
+}
+function heatmap(views,pts){
+  const list=views.length?views:[{view:state.view,n:0}];
+  if(!list.some(v=>v.view===state.view)&&views.length)state.view=views[0].view;
+  $('#viewchips').innerHTML=list.map(v=>'<button data-v="'+esc(v.view)+'" class="'+(v.view===state.view?'on':'')+'">'+esc(VIEW_NAMES[v.view]||v.view)+' · '+v.n+'</button>').join('');
+  document.querySelectorAll('#viewchips button').forEach(b=>b.onclick=()=>{state.view=b.dataset.v;save();load()});
+  const c=$('#heat'),ctx=c.getContext('2d'),W=c.width,H=c.height;ctx.clearRect(0,0,W,H);
+  // screen zones guide: header / content / bottom nav
+  $('#zones').innerHTML='<div style="top:0;height:7%;border-bottom-width:1px">Header</div><div style="bottom:0;height:8%;border-top-width:1px;display:flex;align-items:flex-end">Bottom nav</div>';
+  $('#heatN').textContent=pts.length+' taps';
+  if(!pts.length)return;
+  // density accumulate, then colour with a single-hue sequential ramp
+  const off=document.createElement('canvas');off.width=W;off.height=H;const o=off.getContext('2d');
+  const r=Math.max(14,W*0.05);
+  for(const p of pts){const g=o.createRadialGradient(p.x*W,p.y*H,0,p.x*W,p.y*H,r);g.addColorStop(0,'rgba(0,0,0,0.35)');g.addColorStop(1,'rgba(0,0,0,0)');o.fillStyle=g;o.fillRect(p.x*W-r,p.y*H-r,r*2,r*2)}
+  const img=o.getImageData(0,0,W,H),d=img.data;let max=1;for(let i=3;i<d.length;i+=4)if(d[i]>max)max=d[i];
+  const col=getComputedStyle(document.documentElement).getPropertyValue('--series').trim();const [R,G,B]=[1,3,5].map(i=>parseInt(col.slice(i,i+2),16));
+  for(let i=0;i<d.length;i+=4){const a=d[i+3]/max;d[i]=R;d[i+1]=G;d[i+2]=B;d[i+3]=a>0.02?Math.round(40+215*Math.pow(a,0.8)):0}
+  ctx.putImageData(img,0,0);
+}
+function orders(rows){
+  if(!rows.length){$('#orders').innerHTML='<div class="empty">No orders yet in this range. They appear here as soon as someone places one.</div>';return}
+  $('#orders').innerHTML='<table><thead><tr><th>Time</th><th>Order</th><th>Restaurant</th><th>Items</th><th>Delivery</th><th>Via</th><th class="num">Total</th></tr></thead><tbody>'+rows.map(o=>'<tr><td title="'+esc(new Date(o.ts).toLocaleString())+'">'+clock(o.ts)+'<div class="muted" style="font-size:11px">'+ago(o.ts)+'</div></td><td>'+esc(o.order_code)+'</td><td>'+esc(o.restaurant_name)+'</td><td>'+(o.items||[]).map(i=>esc(i.qty+' × '+i.item)).join('<br>')+(o.instructions?'<div class="muted" style="font-size:12px">“'+esc(o.instructions)+'”</div>':'')+'</td><td>'+(o.delivery==='scheduled'&&o.drop_at?'Drop '+new Date(o.drop_at).toLocaleString([],{weekday:'short',hour:'numeric',minute:'2-digit'}):'ASAP')+'</td><td><span class="tag">'+esc(o.channel)+(o.mode==='demo'?' · demo':'')+'</span></td><td class="num">'+money(o.total)+'</td></tr>').join('')+'</tbody></table>';
+}
+function feed(rows){
+  if(!rows.length){$('#feed').innerHTML='<div class="empty">Waiting for activity…</div>';return}
+  $('#feed').innerHTML=rows.map(e=>{let what=KIND_NAMES[e.kind]||e.kind;let det=e.kind==='view'?(VIEW_NAMES[e.view]||e.view):(e.target||'');return '<div class="ev"><time title="'+esc(new Date(e.ts).toLocaleString())+'">'+clock(e.ts)+'</time><div><b>'+esc(what)+'</b> '+esc(det)+' <span class="tag">'+esc(e.mode)+'</span></div></div>'}).join('');
+}
+function devices(rows){
+  if(!rows.length){$('#devices').innerHTML='<div class="empty">No devices have sent data in this range.</div>';return}
+  $('#devices').innerHTML='<table><thead><tr><th>Device</th><th>Type</th><th>Last seen</th><th class="num">Events</th></tr></thead><tbody>'+rows.map(d=>'<tr><td><code>'+esc(d.device_id)+'</code></td><td><span class="tag">'+esc(d.mode)+'</span></td><td>'+ago(d.last_seen)+'</td><td class="num">'+d.events.toLocaleString()+'</td></tr>').join('')+'</tbody></table>';
+}
+async function load(){
+  try{
+    const q=new URLSearchParams({range:state.range,modes:state.modes,view:state.view,tz});
+    const r=await fetch('/api/summary?'+q);const d=await r.json();if(!r.ok)throw Error(d.error||r.status);
+    $('#err').style.display='none';
+    kpis(d.kpi,d.funnel);funnel(d.funnel);byRestaurant(d.byRestaurant);
+    hours('ordersHour','ordersAxis',d.ordersByHour,'orders');hours('tapsHour','tapsAxis',d.tapsByHour,'taps');
+    heatmap(d.views,d.heat);targets(d.targets);orders(d.recentOrders);feed(d.feed);devices(d.devices);
+    const last=d.kpi.last_seen,on=last&&Date.now()-new Date(last)<120000;
+    $('#live').classList.toggle('on',!!on);$('#liveText').textContent=last?(on?'Live · last activity '+ago(last):'Last activity '+ago(last)):'No activity yet';
+  }catch(e){$('#err').style.display='block';$('#err').textContent='Could not load data: '+e.message;$('#live').classList.remove('on');$('#liveText').textContent='Offline'}
+}
+load();setInterval(load,10000);
+</script>
+</body>
+</html>
