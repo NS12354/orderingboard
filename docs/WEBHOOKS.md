@@ -378,6 +378,47 @@ Only public `http(s)` hosts are fetched; private and local addresses are refused
 
 ---
 
+## 6. Built-in menu reader and rate limits
+
+When `MENU_WEBHOOK_URL` is not set, **Refresh menu** in the dashboard runs the built-in reader (`api/_menureader.js`) on this computer, in headless Chrome. It builds the menu from two sources:
+
+- **The restaurant's ordering page** gives categories, items, prices, descriptions, photos and sold-out items.
+  - The reader scrolls the whole page.
+  - It checks embedded ordering frames.
+  - It follows one "Order" link if the saved page is only a landing page.
+- **The company website's menu page** fills in missing descriptions.
+
+What the reader leaves out or refuses to do:
+
+- **Catering and bulk items are skipped:** trays, bundles, lunch bags, and anything that "feeds 10+".
+- **Item options aren't read yet**, so the restaurant's defaults apply.
+- **It never signs in, adds to a bag or submits anything.**
+- **It never works around bot checks.** A site that shows one, such as Cloudflare's "verify you are human", is reported and left alone.
+
+### Rate-limit guards
+
+These are built in:
+
+| Guard | Default | Setting |
+|---|---|---|
+| Spacing between requests to the same host | 1.5 s; 1.1 s for OpenStreetMap services, per their usage policy | `POLITE_GAP_MS` |
+| Host returns HTTP 429/503 | Back off for the `Retry-After` time, or 15 minutes | |
+| Host shows a bot check | Back off for 15 minutes; no retries | |
+| Headless browsers at once | 1 (reads are queued) | |
+| Minimum time between menu refreshes for one restaurant | 5 min | `MENU_REFRESH_COOLDOWN_MIN` |
+| Minimum time between restaurant searches for one location | 10 min | `DISCOVERY_COOLDOWN_MIN` |
+| Geocoding | Cached on the location until its address changes | |
+
+### Keeping clear of rate limits in day-to-day use
+
+- **Refresh menus about once a day,** outside meal rushes. Menus rarely change faster than that.
+- **Restaurant discovery is occasional.** Run it when setting up a location, not on a schedule.
+- **Prefer an official feed when one exists.** If a restaurant or its ordering provider offers a menu feed or partner API, put it behind `MENU_WEBHOOK_URL`; that beats reading pages.
+- **Set a Google Places key** (`GOOGLE_PLACES_API_KEY`) if you search many locations. The free OpenStreetMap servers are shared and are sometimes busy.
+- **Kiosks don't add load.** They talk only to our own API: one config check per minute per kiosk, and menus are served from our database. Restaurant sites never see kiosk traffic.
+
+---
+
 ## Test mode hints (built-in mocks)
 
 Menu mock: these strings in the ordering URL change its behavior.

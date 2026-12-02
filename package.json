@@ -8,6 +8,7 @@
     "test:webhooks": "node --env-file=.env scripts/test-webhooks.mjs"
   },
   "dependencies": {
-    "@neondatabase/serverless": "^1.0.0"
+    "@neondatabase/serverless": "^1.0.0",
+    "puppeteer-core": "^24.43.1"
   }
 }

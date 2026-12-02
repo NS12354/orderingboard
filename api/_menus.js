@@ -92,7 +92,7 @@ export function validateMenu(data, existing = {}) {
   const featured = (entrees.length >= 4 ? entrees : items.map((_, j) => j)).slice(0, 4);
   const menu = {
     name: existing.name, type: info.cuisine || existing.type || 'Restaurant',
-    img: existing.img || 'lobby', imgUrl: info.image_url || existing.imgUrl || null,
+    img: existing.img || 'lobby', imgUrl: info.image_url || existing.imgUrl || (existing.img ? null : (items.find(x => x[5].k === 'entree' && x[4]) || items.find(x => x[4]) || [])[4] || null),
     time: existing.time || '', rating: existing.rating || '', ratings: existing.ratings || '',
     address: existing.address || '', desc: info.description || existing.desc || '',
     categories: ['Featured items', 'All items', ...cats], items, featured, source: existing.source || '',
@@ -145,7 +145,17 @@ export async function requestMenuRefresh(idx) {
   if (!row.ordering_url) return fail(idx, 'Add an ordering URL first');
   const bad = checkOrderingUrl(row.ordering_url);
   if (bad) return fail(idx, bad);
-  if (!hook.url || !hook.secret) return fail(idx, `Menu webhook is not configured (${hook.live ? 'MENU_WEBHOOK_URL' : 'test mode'} / MENU_WEBHOOK_SECRET)`);
+  // No external menu workflow configured -> the built-in reader builds the menu from the restaurant's own
+  // ordering site + company website. Test URLs (example.com / "mock-") still go to the mock workflow.
+  const testUrl = /^https:\/\/([a-z0-9-]+\.)*example\.com\//i.test(row.ordering_url) || row.ordering_url.includes('mock-');
+  const builtIn = !process.env.MENU_WEBHOOK_URL && !process.env.MENU_WEBHOOK_URL_TEST && !testUrl;
+  if (!builtIn && (!hook.url || !hook.secret)) return fail(idx, `Menu webhook is not configured (${hook.live ? 'MENU_WEBHOOK_URL' : 'test mode'} / MENU_WEBHOOK_SECRET)`);
+
+  // Rate limits: one refresh at a time per restaurant, and not more than once every MENU_REFRESH_COOLDOWN_MIN.
+  const cooldown = Number(process.env.MENU_REFRESH_COOLDOWN_MIN) || 5;
+  if (row.refresh_status === 'refreshing' && row.refresh_requested_at > new Date(Date.now() - 15 * 60e3)) return { ok: false, error: 'A refresh is already running for this restaurant' };
+  if (!testUrl && row.refresh_requested_at > new Date(Date.now() - cooldown * 60e3))
+    return { ok: false, error: `Refreshed less than ${cooldown} minutes ago. Please wait before refreshing again (protects the restaurant’s site from too many requests).` };
 
   const requestId = randomUUID();
   await sql`UPDATE restaurants SET refresh_status = 'refreshing', refresh_request_id = ${requestId}, refresh_requested_at = now(), updated_at = now() WHERE idx = ${idx}`;
@@ -157,6 +167,18 @@ export async function requestMenuRefresh(idx) {
     kiosk_locations: row.kiosk_locations || [],
     callback_url: `${SITE()}/api/menu-callback`,
   });
+  if (builtIn) {
+    let out;
+    try {
+      const { readMenu } = await import('./_menureader.js');
+      out = await readMenu({ orderingUrl: row.ordering_url, website: row.website });
+    } catch (e) {
+      return fail(idx, `Menu reader could not read ${row.ordering_url}: ${e.message}. Previous menu kept.`, requestId);
+    }
+    await saveMenuSteps(requestId, out.steps);
+    const pub = await publishMenu(idx, requestId, out.menu);
+    return pub.ok ? { ...pub, notes: out.notes } : pub;
+  }
   let res, data;
   try {
     res = await fetch(hook.url, {

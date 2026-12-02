@@ -150,14 +150,16 @@ function cleanRestaurant(b) {
   const name = String(b.name || '').trim().slice(0, 80);
   const address = String(b.address || '').trim().slice(0, 200) || null;
   const ordering_url = String(b.ordering_url || '').trim().slice(0, 500) || null;
+  const website = String(b.website || '').trim().slice(0, 500) || null;
   const errors = [];
+  if (website && !/^https?:\/\/[^\s]+\.[^\s]+$/.test(website)) errors.push('Website must be a full https:// address');
   if (!name) errors.push('Name is required');
   if (ordering_url) { const bad = checkOrderingUrl(ordering_url); if (bad) errors.push(bad); }
-  return { errors, v: { name, address, ordering_url } };
+  return { errors, v: { name, address, ordering_url, website } };
 }
 async function restaurantsList() {
   await sweepMenuRefreshes();
-  return sql`SELECT idx, name, address, ordering_url, menu_version, menu_published_at, refresh_status, refresh_error, refresh_requested_at,
+  return sql`SELECT idx, name, address, ordering_url, website, menu_version, menu_published_at, refresh_status, refresh_error, refresh_requested_at,
                     jsonb_array_length(coalesce(menu->'items', '[]'::jsonb)) AS item_count,
                     (SELECT count(*)::int FROM jsonb_array_elements(coalesce(menu->'items', '[]'::jsonb)) x WHERE x->5->>'k' = 'entree') AS entree_count
              FROM restaurants ORDER BY idx`;
@@ -275,8 +277,8 @@ async function management(req, url) {
   if (p === '/api/restaurants' && req.method === 'POST') {
     const { errors, v } = cleanRestaurant(await readBody(req));
     if (errors.length) return [400, { error: errors.join('. ') }];
-    const [row] = await sql`INSERT INTO restaurants (idx, name, address, ordering_url)
-      VALUES ((SELECT coalesce(max(idx), -1) + 1 FROM restaurants), ${v.name}, ${v.address}, ${v.ordering_url}) RETURNING idx`;
+    const [row] = await sql`INSERT INTO restaurants (idx, name, address, ordering_url, website)
+      VALUES ((SELECT coalesce(max(idx), -1) + 1 FROM restaurants), ${v.name}, ${v.address}, ${v.ordering_url}, ${v.website}) RETURNING idx`;
     const refresh = v.ordering_url ? await requestMenuRefresh(row.idx) : null;
     return [200, { idx: row.idx, refresh }];
   }
@@ -284,7 +286,7 @@ async function management(req, url) {
   if (m && req.method === 'PUT') {
     const { errors, v } = cleanRestaurant(await readBody(req));
     if (errors.length) return [400, { error: errors.join('. ') }];
-    const [row] = await sql`UPDATE restaurants SET name = ${v.name}, address = ${v.address}, ordering_url = ${v.ordering_url}, updated_at = now()
+    const [row] = await sql`UPDATE restaurants SET name = ${v.name}, address = ${v.address}, ordering_url = ${v.ordering_url}, website = ${v.website}, updated_at = now()
       WHERE idx = ${+m[1]} RETURNING idx`;
     return row ? [200, row] : [404, { error: 'not found' }];
   }

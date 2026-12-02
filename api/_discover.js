@@ -11,6 +11,9 @@ import { isIP } from 'node:net';
 import { sql } from './_db.js';
 import { recordSteps, hostOf } from './_audit.js';
 import { checkOrderingUrl, requestMenuRefresh } from './_menus.js';
+import { politeWait, noteResponse } from './_polite.js';
+
+const DISCOVERY_COOLDOWN_MIN = Number(process.env.DISCOVERY_COOLDOWN_MIN) || 10;
 
 const UA = 'orderingboard-discovery/1.0 (lobby kiosk restaurant finder)';
 const MARKETPLACE = /(^|\.)(ubereats\.com|uber\.com|doordash\.com|order\.online|grubhub\.com|seamless\.com|postmates\.com|caviar\.com|slicelife\.com|eat24\.com|beyondmenu\.com|menupages\.com|yelp\.com|google\.com|facebook\.com|instagram\.com)$/i;
@@ -54,7 +57,10 @@ async function getText(u, audit, label, limit = 1_500_000, timeoutMs = 9000) {
   const url = await safeUrl(u);
   if (!url) { await audit('fetch', u, { target: label, result: 'error', detail: { error: 'blocked (not a public web address)' } }); return null; }
   try {
+    // OpenStreetMap's free services allow about 1 request per second; other hosts get the default spacing.
+    await politeWait(url.href, /openstreetmap\.org|overpass/.test(url.hostname) ? 1100 : undefined);
     const r = await fetch(url, { redirect: 'follow', signal: AbortSignal.timeout(timeoutMs), headers: { 'User-Agent': UA, Accept: 'text/html,application/json;q=0.9,*/*;q=0.5' } });
+    noteResponse(url.href, r.status, r.headers.get('retry-after'));
     const final = r.url || url.href;
     const reader = r.body?.getReader(); let got = 0, chunks = [];
     while (reader) { const { done, value } = await reader.read(); if (done) break; got += value.length; chunks.push(value); if (got > limit) { reader.cancel(); break; } }
@@ -131,6 +137,9 @@ export async function findOrdering(c, audit) {
     const h = hostOf(href), text = (m[4].replace(/<[^>]+>/g, ' ') + ' ' + aria).replace(/\s+/g, ' ').trim();
     if (new URL(href).pathname === '/' && h === fh) continue; // the site's own home page is never the ordering link
     if (MARKETPLACE.test(h)) { links.push({ href, marketplace: true }); continue; }
+    // A bare provider home page ("Powered by BentoBox") is an ad, not this restaurant's ordering page.
+    const bareProvider = platformOf(h) && new URL(href).pathname.replace(/\/$/, '') === '' && (h.split('.').length <= 2 || h.startsWith('www.'));
+    if (bareProvider) continue;
     const plat = platformOf(h);
     const score = (plat ? 3 : 0) + (/pick-?up/i.test(text) ? 1 : 0) + (ORDER_TEXT.test(text) ? 2 : 0) + (ORDER_PATH.test(new URL(href).pathname) ? 1 : 0) + (/order/i.test(text) ? 1 : 0);
     if (score >= 2) links.push({ href, plat, score, text: text.slice(0, 60) });
@@ -152,6 +161,9 @@ async function pool(items, n, fn) { const out = []; let i = 0; await Promise.all
 export async function discover(locationId, { radius = 1500, limit = 25, autoAdd = 0 } = {}) {
   const [loc] = await sql`SELECT * FROM locations WHERE id = ${locationId}`;
   if (!loc) throw new Error('Unknown location');
+  const [recent] = await sql`SELECT started_at FROM agent_runs WHERE run_kind = 'discovery' AND restaurant = ${loc.id}
+                             AND started_at > now() - make_interval(mins => ${DISCOVERY_COOLDOWN_MIN}) ORDER BY started_at DESC LIMIT 1`;
+  if (recent) throw new Error(`A search for this location ran ${Math.max(1, Math.round((Date.now() - new Date(recent.started_at)) / 60000))} min ago. Wait ${DISCOVERY_COOLDOWN_MIN} minutes between searches.`);
   const ref = 'd' + randomUUID().replace(/-/g, '').slice(0, 16);
   await sql`INSERT INTO agent_runs (run_kind, run_ref, attempt, restaurant, status) VALUES ('discovery', ${ref}, 1, ${loc.id}, 'running')`;
   const audit = auditor(ref);
