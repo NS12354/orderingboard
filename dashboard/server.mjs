@@ -247,6 +247,15 @@ async function management(req, url) {
       WHERE id = ${+m[1]} RETURNING *`;
     return row ? [200, row] : [404, { error: 'not found' }];
   }
+  m = p.match(/^\/api\/locations\/(\d+)\/fulfillment$/);
+  if (m && req.method === 'POST') {
+    // One-click switch between scheduled lobby drops and pickup only (order any time).
+    const b = await readBody(req);
+    const f = b.fulfillment === 'pickup' ? 'pickup' : 'drops';
+    const [row] = await sql`UPDATE locations SET fulfillment = ${f}, updated_at = now() WHERE id = ${+m[1]} RETURNING *`;
+    return row ? [200, row] : [404, { error: 'not found' }];
+  }
+  m = p.match(/^\/api\/locations\/(\d+)$/);
   if (m && req.method === 'DELETE') {
     const [{ n }] = await sql`SELECT count(*)::int AS n FROM locations`;
     if (n <= 1) return [400, { error: 'Keep at least one location' }];
