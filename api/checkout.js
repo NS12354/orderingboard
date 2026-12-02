@@ -22,13 +22,19 @@ export default async function handler(req, res) {
   const origin = `https://${req.headers['x-forwarded-host'] || req.headers.host}`;
   let back = str(b.return_url, 2000);
   if (!back || !back.startsWith(origin + '/')) back = origin + '/';
+  const loc = Number.isInteger(b.location_id) ? b.location_id : null;
+  // Pickup-only locations: order any time, the customer collects at the restaurant (no drop, no courier).
+  const [l] = loc ? await sql`SELECT fulfillment FROM locations WHERE id = ${loc}` : [];
+  const pickupOnly = l?.fulfillment === 'pickup';
+  if (pickupOnly !== (b.delivery === 'pickup'))
+    return res.status(400).json({ error: 'This location’s ordering options changed. Please go back and check out again.' });
+  const delivery = pickupOnly ? 'pickup' : b.delivery === 'instant' ? 'instant' : 'scheduled';
   const dropAt = num(b.drop_at);
-  const dropOk = b.delivery !== 'instant' && dropAt && dropAt > Date.now() && dropAt < Date.now() + 8 * 864e5;
-  if (b.delivery !== 'instant' && !dropOk) return res.status(400).json({ error: 'That drop time has passed. Please go back and check out again.' });
+  const dropOk = delivery === 'scheduled' && dropAt && dropAt > Date.now() && dropAt < Date.now() + 8 * 864e5;
+  if (delivery === 'scheduled' && !dropOk) return res.status(400).json({ error: 'That drop time has passed. Please go back and check out again.' });
   const pickupAt = dropOk ? new Date(dropAt - PICKUP_LEAD_MIN * 60e3).toISOString() : null;
   const orderCode = code();
   const mode = MODES.has(b.mode) ? b.mode : 'phone';
-  const loc = Number.isInteger(b.location_id) ? b.location_id : null;
   const items = priced.lines.map(l => ({
     item: l.item, item_id: l.item_id, kind: l.kind, qty: l.qty, options: l.options, modifiers: l.modifiers,
     price: l.unit_cents / 100, base_price: l.base_unit_cents / 100,
@@ -39,7 +45,7 @@ export default async function handler(req, res) {
                         items, cart, menu_version, item_count, subtotal, tax, delivery_fee, total, markup_total,
                         restaurant_subtotal, restaurant_expected_total, instructions, location_id, status, test_mode)
     VALUES (${orderCode}, ${str(b.device_id, 64)}, ${str(b.session_id, 64)}, ${mode}, 'phone', ${priced.restaurant},
-            ${priced.restaurant_name}, ${b.delivery === 'instant' ? 'instant' : 'scheduled'},
+            ${priced.restaurant_name}, ${delivery},
             ${dropOk ? new Date(dropAt).toISOString() : null}, ${pickupAt},
             ${JSON.stringify(items)}::jsonb, ${JSON.stringify(b.cart)}::jsonb, ${priced.menu_version},
             ${priced.item_count}, ${priced.subtotal / 100}, ${priced.tax / 100}, ${priced.fee / 100}, ${priced.total / 100},

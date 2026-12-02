@@ -203,6 +203,20 @@ try {
   ok((await disc.findOrdering({ name: 'U', website: 'https://www.ubereats.com/store/x' }, noop)).status === 'marketplace_only', 'marketplace website rejected');
   ok((await disc.findOrdering({ name: 'L', website: 'http://127.0.0.1:4100/' }, noop)).status === 'unreachable', 'private addresses never fetched');
 
+  // ---- pickup-only location: order any time, no drop, no courier ----
+  const [pl] = await sql`INSERT INTO locations (slug, name, timezone, cutoff_min, restaurants, active, fulfillment)
+    VALUES ('selftest-pickup', 'Selftest pickup', 'America/Los_Angeles', 30, '[{"r":0,"drops":[]}]', false, 'pickup') RETURNING id`;
+  try {
+    const bad = await callNode(checkout, { cart: [[0, 52, 1, []]], delivery: 'scheduled', drop_at: Date.now() + 3600e3, device_id: 'selftest', location_id: pl.id, mode: 'phone', menu_version: 'static' });
+    ok(bad.status === 400, 'scheduled checkout refused at a pickup-only location');
+    const pk = await callNode(checkout, { cart: [[0, 1, 1, ['0:0']]], delivery: 'pickup', device_id: 'selftest', session_id: 'selftest-pk', location_id: pl.id, mode: 'phone', menu_version: 'static' });
+    code = pk.body.order_code; await stripeEvent(code); o = await order(code);
+    ok(pk.status === 200 && o.delivery === 'pickup' && !o.drop_at && !o.pickup_at && +o.delivery_fee === 0, 'pickup order: no drop time, ASAP, no fee');
+    ok(o.status === 'confirmed' && o.batch_id == null, 'pickup order confirmed and charged, not added to a courier batch');
+    const pd = await callNode(checkout, { cart: [[0, 52, 1, []]], delivery: 'pickup', device_id: 'selftest', location_id: 1, mode: 'phone', menu_version: 'static' });
+    ok(pd.status === 400, 'pickup checkout refused at a drop-schedule location');
+  } finally { await sql`DELETE FROM locations WHERE id = ${pl.id}`; }
+
   // ---- payload sanity ----
   const [log] = await sql`SELECT count(*)::int AS n FROM order_log WHERE order_code = ${happy}`;
   ok(log.n >= 5, 'order log written');

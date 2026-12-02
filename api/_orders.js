@@ -67,6 +67,7 @@ function placementPayload(o, r, loc, attempt, live) {
     fulfillment: {
       type: 'pickup',
       pickup_at: o.pickup_at ? new Date(o.pickup_at).toISOString() : null, // null = as soon as possible
+      picked_up_by: o.delivery === 'pickup' ? 'customer' : 'courier',
       timezone: loc?.timezone || 'America/Los_Angeles',
       pickup_name: `Lobby ${o.order_code}`,
     },
@@ -236,6 +237,7 @@ export async function adminRelease(code, reason = 'Released by admin') {
 }
 
 async function addToBatch(o) {
+  if (o.delivery === 'pickup') return null; // customer collects at the restaurant; no courier
   if (o.delivery === 'scheduled' && o.drop_at) {
     const [b] = await sql`
       INSERT INTO courier_batches (location_id, restaurant, drop_at) VALUES (${o.location_id}, ${o.restaurant}, ${o.drop_at})

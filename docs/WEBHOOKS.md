@@ -237,6 +237,7 @@ Headers:
 Field notes:
 
 - **`pickup_at`:** `null` means as soon as possible.
+- **`picked_up_by`:** `courier` for lobby-drop orders, `customer` for pickup-only locations. A pickup-only location lets customers order any time; its orders are ASAP, use the name `Lobby <order code>`, and are not added to a courier batch.
 - **`base_unit_price`:** this includes the item only. Modifier prices are listed separately in `modifiers`.
 - **`expected.total`:** this is the base subtotal plus estimated tax. The restaurant computes the real tax.
 - **Idempotency:** the ordering workflow **must** treat `kiosk_order_id` as an idempotency key and never place the same kiosk order twice, even on a retry. If the order was already placed, it should report the existing result again.

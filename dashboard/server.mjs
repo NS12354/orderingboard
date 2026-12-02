@@ -203,6 +203,7 @@ function cleanLocation(b, catalog) {
       brand: String(b.brand || 'RESIDENT DINING').trim().slice(0, 40) || 'RESIDENT DINING',
       address: String(b.address || '').trim().slice(0, 200) || null,
       active: b.active !== false,
+      fulfillment: b.fulfillment === 'pickup' ? 'pickup' : 'drops',
       slug: slugify(b.slug || name),
     },
   };
@@ -230,8 +231,8 @@ async function management(req, url) {
     if (errors.length) return [400, { error: errors.join('. ') }];
     let slug = v.slug;
     for (let n = 2; (await sql`SELECT 1 FROM locations WHERE slug = ${slug}`).length; n++) slug = v.slug + '-' + n;
-    const [row] = await sql`INSERT INTO locations (slug, name, brand, address, timezone, cutoff_min, restaurants, active)
-      VALUES (${slug}, ${v.name}, ${v.brand}, ${v.address}, ${v.timezone}, ${v.cutoff_min}, ${JSON.stringify(v.restaurants)}::jsonb, ${v.active}) RETURNING *`;
+    const [row] = await sql`INSERT INTO locations (slug, name, brand, address, timezone, cutoff_min, restaurants, active, fulfillment)
+      VALUES (${slug}, ${v.name}, ${v.brand}, ${v.address}, ${v.timezone}, ${v.cutoff_min}, ${JSON.stringify(v.restaurants)}::jsonb, ${v.active}, ${v.fulfillment}) RETURNING *`;
     return [200, row];
   }
   let m = p.match(/^\/api\/locations\/(\d+)$/);
@@ -242,7 +243,7 @@ async function management(req, url) {
     // A new address must be geocoded again for restaurant discovery.
     await sql`UPDATE locations SET lat = NULL, lon = NULL WHERE id = ${+m[1]} AND address IS DISTINCT FROM ${v.address}`;
     const [row] = await sql`UPDATE locations SET name = ${v.name}, brand = ${v.brand}, address = ${v.address}, timezone = ${v.timezone},
-      cutoff_min = ${v.cutoff_min}, restaurants = ${JSON.stringify(v.restaurants)}::jsonb, active = ${v.active}, updated_at = now()
+      cutoff_min = ${v.cutoff_min}, restaurants = ${JSON.stringify(v.restaurants)}::jsonb, active = ${v.active}, fulfillment = ${v.fulfillment}, updated_at = now()
       WHERE id = ${+m[1]} RETURNING *`;
     return row ? [200, row] : [404, { error: 'not found' }];
   }
