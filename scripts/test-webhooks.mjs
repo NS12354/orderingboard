@@ -74,11 +74,14 @@ const stripeEvent = (code, id = 'evt_' + Math.random().toString(36).slice(2)) =>
 const order = async code => (await sql`SELECT * FROM orders WHERE order_code = ${code}`)[0];
 async function newOrder(instructions = '', cart = [[0, 1, 2, ['0:0']], [0, 52, 1, []]]) {
   const r = await callNode(checkout, { cart, delivery: 'scheduled', drop_at: Date.now() + 3 * 3600e3, device_id: 'selftest', session_id: 'selftest-' + Math.random(),
-                                       location_id: 1, mode: 'phone', instructions, menu_version: 'static' });
+                                       location_id: DROPS_LOC, mode: 'phone', instructions, menu_version: 'static' });
   if (r.status !== 200) throw new Error('checkout failed: ' + JSON.stringify(r.body));
   return r.body.order_code;
 }
 
+// Tests use their own lobby-drop location so they never depend on how real locations are set up.
+const [{ id: DROPS_LOC }] = await sql`INSERT INTO locations (slug, name, timezone, cutoff_min, restaurants, active, fulfillment)
+  VALUES ('selftest-drops-' || floor(random() * 1e9)::text, 'Selftest drops', 'America/Los_Angeles', 30, '[{"r":0,"drops":["12:00"]}]', false, 'drops') RETURNING id`;
 try {
   // ---- pricing ----
   const p = await priceCart([[0, 1, 2, ['0:0']], [0, 52, 1, []]], 'scheduled', 'static');
@@ -213,7 +216,7 @@ try {
     code = pk.body.order_code; await stripeEvent(code); o = await order(code);
     ok(pk.status === 200 && o.delivery === 'pickup' && !o.drop_at && !o.pickup_at && +o.delivery_fee === 0, 'pickup order: no drop time, ASAP, no fee');
     ok(o.status === 'confirmed' && o.batch_id == null, 'pickup order confirmed and charged, not added to a courier batch');
-    const pd = await callNode(checkout, { cart: [[0, 52, 1, []]], delivery: 'pickup', device_id: 'selftest', location_id: 1, mode: 'phone', menu_version: 'static' });
+    const pd = await callNode(checkout, { cart: [[0, 52, 1, []]], delivery: 'pickup', device_id: 'selftest', location_id: DROPS_LOC, mode: 'phone', menu_version: 'static' });
     ok(pd.status === 400, 'pickup checkout refused at a drop-schedule location');
   } finally { await sql`DELETE FROM locations WHERE id = ${pl.id}`; }
 
@@ -232,6 +235,8 @@ try {
   await sql`DELETE FROM agent_steps WHERE run_ref = ANY(${codes}) OR run_ref IN (SELECT run_ref FROM agent_runs WHERE run_kind = 'menu' AND restaurant = 900)`;
   await sql`DELETE FROM agent_runs WHERE run_ref = ANY(${codes}) OR (run_kind = 'menu' AND restaurant = 900)`;
   await sql`DELETE FROM restaurants WHERE idx = 900`;
+  await sql`DELETE FROM courier_batches WHERE location_id = ${DROPS_LOC}`;
+  await sql`DELETE FROM locations WHERE id = ${DROPS_LOC}`;
   console.log(`\n${pass} passed, ${fail} failed (cleaned up ${codes.length} selftest orders)`);
   process.exit(fail ? 1 : 0);
 }
