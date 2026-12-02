@@ -36,3 +36,18 @@ The QR code currently targets the hosted demonstration URL configured in app.js 
 - "Neighbors ordered" counts on the kiosk are real orders for that drop. The desktop demo view keeps simulated numbers and its data is tagged `demo`.
 - Drop schedule follows the real clock: lunch 12:00 / 12:15 / 12:30 PM and dinner 6:15 / 6:30 / 6:45 PM, ordering closes 30 minutes before each drop. Edit `LUNCH_SHIFT` / `CUTOFF_MIN` in `app.js`, or the times in `menu-data.js`.
 - **Dashboard:** `npm install` once, then `npm run dashboard` and open http://localhost:4100. It needs `DATABASE_URL` in a local `.env` file (not committed). Refreshes every 10 seconds.
+
+## Restaurant menus and order placement (webhooks)
+
+Menus and real restaurant orders run through two external workflows, connected by signed webhooks.
+The full request and response contract is in [docs/WEBHOOKS.md](docs/WEBHOOKS.md).
+
+- **Menus:** in the dashboard, open **Restaurants & orders**, add the restaurant's own ordering URL, and click **Refresh menu**. The menu is validated before it is published. A failed refresh keeps the last valid menu and shows the error.
+- **Pricing:** kiosk price = restaurant base price + `ENTREE_MARKUP` (default $2) per entrée. Sides, drinks and modifiers are unchanged. The restaurant workflow receives base prices.
+- **Orders:**
+  1. The customer's card is only authorized.
+  2. The order is sent to the ordering workflow.
+  3. The card is captured only after a signed, verified restaurant confirmation.
+  4. If the restaurant rejects the order, the hold is released.
+  5. Timeouts and unclear results go to **Orders that need attention** for a person to handle.
+- **Test mode** is the default (`INTEGRATIONS_MODE` unset). It uses built-in mock workflows and the Stripe test key. Run `npm run test:webhooks` to exercise every path.

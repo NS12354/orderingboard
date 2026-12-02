@@ -93,7 +93,8 @@ select:focus,input:focus{outline:2px solid var(--series);outline-offset:1px}
 .actions{display:flex;gap:10px;align-items:center;margin-top:16px;flex-wrap:wrap}
 .actions .spacer{flex:1}
 main[hidden]{display:none}
-.tag.st-paid{background:color-mix(in srgb,var(--good) 18%,transparent);color:var(--good);border-color:transparent}.tag.st-pending{color:var(--warn)}.tag.st-expired,.tag.st-failed,.tag.st-refunded{text-decoration:line-through}
+.tag.st-confirmed,.tag.st-paid{background:color-mix(in srgb,var(--good) 18%,transparent);color:var(--good);border-color:transparent}.tag.st-pending,.tag.st-authorized,.tag.st-placing,.tag.st-capturing,.tag.st-releasing{color:var(--warn)}.tag.st-review{background:#fde8e8;color:#8a1c1c;border-color:#f5c2c2}.tag.st-canceled{text-decoration:line-through}
+.ops-row td{vertical-align:top}.ops-row input[type=text]{width:100%;min-width:180px}.mode-test{background:#fff4d6;color:#7a5200;border-color:#f0d58a}.mode-live{background:#e3f6e8;color:#14612b;border-color:#a9dcb7}.log{font-size:11px;color:var(--text-3);margin-top:4px}.rowbtns{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.tag.st-expired,.tag.st-failed,.tag.st-refunded{text-decoration:line-through}
 .form label.switch{flex-direction:row;align-items:center;font-weight:500}
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--surface);padding:9px 16px;border-radius:9px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:60}
 #toast.show{opacity:1}
@@ -104,7 +105,7 @@ code{font-size:12px}
 <body>
 <header>
   <h1>Ordering Board <small>localhost</small></h1>
-  <nav class="tabs" role="tablist"><button data-tab="analytics" role="tab">Analytics</button><button data-tab="locations" role="tab">Locations &amp; devices</button></nav>
+  <nav class="tabs" role="tablist"><button data-tab="analytics" role="tab">Analytics</button><button data-tab="locations" role="tab">Locations &amp; devices</button><button data-tab="ops" role="tab">Restaurants &amp; orders <span class="tag" id="attnCount" hidden></span></button></nav>
   <span class="live" id="live"><i></i><span id="liveText">Connecting…</span></span>
   <div class="filters" id="analyticsFilters">
     <select id="locFilter" aria-label="Location"><option value="">All locations</option></select>
@@ -177,6 +178,22 @@ code{font-size:12px}
     <div id="deviceList" style="overflow:auto"></div>
   </section>
 </main>
+<main id="opsView" hidden>
+  <div class="err" id="opsErr"></div>
+  <section class="card span-12" id="integ"></section>
+  <section class="card span-12">
+    <h2>Orders that need attention</h2><p class="hint">Paid orders waiting on the restaurant, or flagged for a person. Cards are only charged after a verified restaurant confirmation; nothing is retried automatically.</p>
+    <div id="attn" style="overflow:auto"></div>
+  </section>
+  <section class="card span-12">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><div><h2 style="margin:0">Restaurants &amp; menus</h2><p class="hint">Add the restaurant's own ordering URL, then refresh to pull its menu through the menu webhook. A failed refresh keeps the last valid menu.</p></div><button class="btn small" id="addRest">+ Add restaurant</button></div>
+    <div id="restList" style="overflow:auto"></div>
+  </section>
+  <section class="card span-12">
+    <h2>Courier batches</h2><p class="hint">Confirmed orders grouped per drop</p>
+    <div id="batches"></div>
+  </section>
+</main>
 <div id="toast" role="status"></div>
 <div id="tip" role="tooltip"></div>
 <script>
@@ -247,7 +264,7 @@ function heatmap(views,pts){
 }
 function orders(rows){
   if(!rows.length){$('#orders').innerHTML='<div class="empty">No orders yet in this range. They appear here as soon as someone places one.</div>';return}
-  $('#orders').innerHTML='<table><thead><tr><th>Time</th><th>Order</th><th>Restaurant</th><th>Items</th><th>Delivery</th><th>Via</th><th class="num">Total</th></tr></thead><tbody>'+rows.map(o=>'<tr><td title="'+esc(new Date(o.ts).toLocaleString())+'">'+clock(o.ts)+'<div class="muted" style="font-size:11px">'+ago(o.ts)+'</div></td><td>'+esc(o.order_code)+'</td><td>'+esc(o.restaurant_name)+'</td><td>'+(o.items||[]).map(i=>esc(i.qty+' × '+i.item)).join('<br>')+(o.instructions?'<div class="muted" style="font-size:12px">“'+esc(o.instructions)+'”</div>':'')+'</td><td>'+(o.delivery==='scheduled'&&o.drop_at?'Drop '+new Date(o.drop_at).toLocaleString([],{weekday:'short',hour:'numeric',minute:'2-digit'}):'ASAP')+'</td><td><span class="tag">'+esc(o.channel)+(o.mode==='demo'?' · demo':'')+'</span> <span class="tag st-'+esc(o.status)+'">'+esc({placed:'simulated',paid:'paid',pending:'awaiting payment',expired:'expired',failed:'failed',refunded:'refunded'}[o.status]||o.status)+'</span></td><td class="num">'+money(o.total)+'</td></tr>').join('')+'</tbody></table>';
+  $('#orders').innerHTML='<table><thead><tr><th>Time</th><th>Order</th><th>Restaurant</th><th>Items</th><th>Delivery</th><th>Via</th><th class="num">Total</th></tr></thead><tbody>'+rows.map(o=>'<tr><td title="'+esc(new Date(o.ts).toLocaleString())+'">'+clock(o.ts)+'<div class="muted" style="font-size:11px">'+ago(o.ts)+'</div></td><td>'+esc(o.order_code)+'</td><td>'+esc(o.restaurant_name)+'</td><td>'+(o.items||[]).map(i=>esc(i.qty+' × '+i.item)).join('<br>')+(o.instructions?'<div class="muted" style="font-size:12px">“'+esc(o.instructions)+'”</div>':'')+'</td><td>'+(o.delivery==='scheduled'&&o.drop_at?'Drop '+new Date(o.drop_at).toLocaleString([],{weekday:'short',hour:'numeric',minute:'2-digit'}):'ASAP')+'</td><td><span class="tag">'+esc(o.channel)+(o.mode==='demo'?' · demo':'')+'</span> <span class="tag st-'+esc(o.status)+'">'+esc({placed:'simulated',paid:'paid',confirmed:'confirmed',pending:'awaiting payment',authorized:'card held',placing:'placing',capturing:'charging',releasing:'releasing',review:'needs review',canceled:'canceled, not charged',expired:'expired',failed:'failed',refunded:'refunded'}[o.status]||o.status)+'</span>'+(o.confirmation_number?'<div class="muted" style="font-size:11px">Conf. '+esc(o.confirmation_number)+'</div>':'')+(o.review_reason?'<div class="muted" style="font-size:11px">'+esc(o.review_reason)+'</div>':'')+'</td><td class="num">'+money(o.total)+'</td></tr>').join('')+'</tbody></table>';
 }
 function feed(rows){
   if(!rows.length){$('#feed').innerHTML='<div class="empty">Waiting for activity…</div>';return}
@@ -270,7 +287,7 @@ async function load(){
   }catch(e){$('#err').style.display='block';$('#err').textContent='Could not load data: '+e.message;$('#live').classList.remove('on');$('#liveText').textContent='Offline'}
 }
 /* ---------- Tabs ---------- */
-function showTab(t){state.tab=t;save();history.replaceState(null,'','#'+t);document.querySelectorAll('.tabs button').forEach(b=>{b.classList.toggle('on',b.dataset.tab===t);b.setAttribute('aria-selected',b.dataset.tab===t)});$('#analytics').hidden=t!=='analytics';$('#locationsView').hidden=t!=='locations';$('#analyticsFilters').style.visibility=t==='analytics'?'visible':'hidden';$('#live').style.visibility=t==='analytics'?'visible':'hidden';if(t==='locations')loadLocations();else load()}
+function showTab(t){state.tab=t;save();history.replaceState(null,'','#'+t);document.querySelectorAll('.tabs button').forEach(b=>{b.classList.toggle('on',b.dataset.tab===t);b.setAttribute('aria-selected',b.dataset.tab===t)});$('#analytics').hidden=t!=='analytics';$('#locationsView').hidden=t!=='locations';$('#opsView').hidden=t!=='ops';$('#analyticsFilters').style.visibility=t==='analytics'?'visible':'hidden';$('#live').style.visibility=t==='analytics'?'visible':'hidden';if(t==='locations')loadLocations();else if(t==='ops')loadOps();else load()}
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 $('#locFilter').onchange=e=>{state.loc=e.target.value;save();load()};
 const toast=t=>{const e=$('#toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2200)};
@@ -319,8 +336,33 @@ function renderDevices(){
 }
 addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
 api('/api/locations').then(d=>{L=d;fillLocFilter()}).catch(()=>{});
-if(['#analytics','#locations'].includes(location.hash))state.tab=location.hash.slice(1);
-showTab(state.tab||'analytics');setInterval(()=>{if(state.tab==='analytics')load()},10000);
+
+/* ---------- Restaurants, menus and orders that need attention ---------- */
+const when=t=>t?new Date(t).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'—';
+let OPS=null;
+async function loadOps(){try{const [a,r]=await Promise.all([api('/api/attention'),api('/api/restaurants')]);OPS={...a,restaurants:r.restaurants};$('#opsErr').classList.remove('show');renderOps()}catch(e){$('#opsErr').classList.add('show');$('#opsErr').textContent='Could not load: '+e.message}}
+function renderOps(){const i=OPS.integrations;
+ const n=OPS.orders.filter(o=>o.status==='review').length;const c=$('#attnCount');c.hidden=!n;c.textContent=n;
+ $('#integ').innerHTML='<h2>Integrations <span class="tag mode-'+i.mode+'">'+(i.mode==='live'?'LIVE':'TEST MODE')+'</span></h2><p class="hint">'+(i.mode==='live'?'Real webhooks and real card payments.':'Mock workflows and Stripe test payments. Set INTEGRATIONS_MODE=live on Vercel once the real workflows are connected.')+'</p>'+
+ '<table><tbody><tr><td>Customer payments</td><td>'+(i.payments.enabled?'<span class="tag st-confirmed">on ('+esc(i.payments.mode)+')</span>':'<span class="tag st-review">off</span> <span class="muted">kiosk shows Simulate Payment'+(i.mode==='test'?' until a Stripe test key is added':' until the live ordering webhook is configured')+'</span>')+'</td></tr>'+
+ '<tr><td>Entrée markup</td><td>'+money(i.entree_markup)+' per entrée (sides, drinks and modifiers unchanged) · ENTREE_MARKUP</td></tr>'+
+ '<tr><td>Menu webhook</td><td>'+(i.menu_webhook?'<code>'+esc(i.menu_url_host)+'</code>':'<span class="tag st-review">not configured</span>')+'</td></tr>'+
+ '<tr><td>Ordering webhook</td><td>'+(i.ordering_webhook?'<code>'+esc(i.ordering_url_host)+'</code>':'<span class="tag st-review">not configured</span>')+'</td></tr></tbody></table>';
+ $('#attn').innerHTML=OPS.orders.length?'<table><thead><tr><th>Order</th><th>Status</th><th>Restaurant</th><th class="num">Customer paid</th><th class="num">Restaurant expected</th><th>Pickup</th><th>Details</th></tr></thead><tbody>'+OPS.orders.map(o=>'<tr class="ops-row"><td><b>'+esc(o.order_code)+'</b>'+(o.test_mode?' <span class="tag mode-test">test</span>':'')+'<div class="muted" style="font-size:11px">'+when(o.ts)+'</div></td><td><span class="tag st-'+esc(o.status)+'">'+esc({authorized:'card held',placing:'placing',capturing:'charging',releasing:'releasing',review:'needs review'}[o.status]||o.status)+'</span></td><td>'+esc(o.restaurant_name)+'<div class="muted" style="font-size:11px">'+(o.items||[]).map(x=>esc(x.qty+' × '+x.item)).join('<br>')+'</div></td><td class="num">'+money(o.total)+'</td><td class="num">'+money(o.restaurant_expected_total)+(o.restaurant_confirmation?.total_charged!=null?'<div class="muted" style="font-size:11px">charged '+money(o.restaurant_confirmation.total_charged)+'</div>':'')+'</td><td>'+(o.pickup_at?when(o.pickup_at):'ASAP')+'</td><td>'+(o.review_reason?'<b>'+esc(o.review_reason)+'</b>':'Attempt '+o.placement_attempts+(o.placement_id?' · '+esc(o.placement_id):''))+'<div class="log">'+(o.log||[]).map(l=>esc(when(l.ts)+' '+l.kind)).join(' · ')+'</div>'+(o.status==='review'?'<div class="rowbtns"><button class="btn small ghost" data-act="retry" data-code="'+esc(o.order_code)+'">Retry placement</button><button class="btn small ghost" data-act="confirm" data-code="'+esc(o.order_code)+'">Confirm manually…</button><button class="btn small danger" data-act="release" data-code="'+esc(o.order_code)+'">Release card hold</button></div>':'')+'</td></tr>').join('')+'</tbody></table>':'<div class="empty">Nothing needs attention. Paid orders show here until the restaurant confirms.</div>';
+ $('#attn').querySelectorAll('[data-act]').forEach(b=>b.onclick=()=>orderAction(b.dataset.code,b.dataset.act,b));
+ $('#restList').innerHTML='<table><thead><tr><th>#</th><th>Restaurant</th><th>Ordering URL</th><th>Published menu</th><th>Last refresh</th><th></th></tr></thead><tbody>'+OPS.restaurants.map(r=>'<tr class="ops-row" data-idx="'+r.idx+'"><td>'+r.idx+'</td><td><input type="text" data-f="name" value="'+esc(r.name)+'" aria-label="Name"><input type="text" data-f="address" value="'+esc(r.address||'')+'" placeholder="Address" aria-label="Address" style="margin-top:4px"></td><td><input type="text" data-f="ordering_url" value="'+esc(r.ordering_url||'')+'" placeholder="https://order.restaurant.com/…" aria-label="Ordering URL"></td><td>'+(r.menu_version?'<b>'+r.item_count+' items</b> · '+r.entree_count+' entrées<div class="muted" style="font-size:11px">v '+esc(r.menu_version)+' · '+when(r.menu_published_at)+'</div>':(r.idx<3?'<span class="muted">Built-in menu</span>':'<span class="muted">None yet (hidden on kiosks)</span>'))+'</td><td>'+({idle:'<span class="muted">—</span>',ok:'<span class="tag st-confirmed">ok</span>',refreshing:'<span class="tag st-placing">refreshing…</span>',error:'<span class="tag st-review">failed</span>'}[r.refresh_status]||esc(r.refresh_status))+(r.refresh_error?'<div style="font-size:12px;color:#b42318;max-width:340px">'+esc(r.refresh_error)+'</div>':'')+'<div class="muted" style="font-size:11px">'+when(r.refresh_requested_at)+'</div></td><td><div class="rowbtns" style="margin:0"><button class="btn small ghost" data-save>Save</button><button class="btn small" data-refresh'+(r.ordering_url?'':' disabled title="Add an ordering URL first"')+'>Refresh menu</button></div></td></tr>').join('')+'</tbody></table>';
+ $('#restList').querySelectorAll('tr[data-idx]').forEach(tr=>{const idx=tr.dataset.idx,val=()=>Object.fromEntries([...tr.querySelectorAll('[data-f]')].map(i=>[i.dataset.f,i.value]));
+  tr.querySelector('[data-save]').onclick=async e=>{e.target.disabled=true;try{await api('/api/restaurants/'+idx,'PUT',val());toast('Saved');loadOps()}catch(x){toast(x.message)}e.target.disabled=false};
+  tr.querySelector('[data-refresh]').onclick=async e=>{e.target.disabled=true;e.target.textContent='Refreshing…';try{await api('/api/restaurants/'+idx,'PUT',val());const r=await api('/api/restaurants/'+idx+'/refresh','POST',{});toast(r.ok?(r.pending?'Refresh requested, waiting for the workflow':'Menu published · '+r.items+' items'):'Refresh failed, previous menu kept')}catch(x){toast(x.message)}loadOps()}});
+ $('#batches').innerHTML=OPS.batches.length?'<table><thead><tr><th>Drop</th><th>Location</th><th>Restaurant</th><th class="num">Orders</th><th class="num">Items</th></tr></thead><tbody>'+OPS.batches.map(b=>'<tr><td>'+(b.drop_at?when(b.drop_at):'ASAP #'+b.id)+'</td><td>'+esc(b.location||'—')+'</td><td>'+esc(b.restaurant_name||('#'+b.restaurant))+'</td><td class="num">'+b.orders+'</td><td class="num">'+b.items+'</td></tr>').join('')+'</tbody></table>':'<div class="empty">No confirmed orders waiting for a courier.</div>'}
+async function orderAction(code,act,btn){let body={};
+ if(act==='confirm'){const n=prompt('Restaurant confirmation number for '+code+' (check the restaurant’s ordering site first):');if(!n)return;const t=prompt('Total the restaurant charged (e.g. 24.50):');if(t==null)return;body={confirmation_number:n,total_charged:Number(t)};if(!confirm('Charge the customer’s card for '+code+' now?'))return}
+ if(act==='release'&&!confirm('Release the card hold for '+code+'? The customer will not be charged. Make sure no restaurant order exists.'))return;
+ if(act==='retry'&&!confirm('Send '+code+' to the ordering workflow again? Only do this if you checked that the restaurant did NOT receive it.'))return;
+ btn.disabled=true;try{const r=await api('/api/orders/'+code+'/'+act,'POST',body);toast(act+': '+(r.status||(r.accepted?'sent':r.review?'flagged for review':'done')))}catch(e){toast(e.message)}loadOps()}
+$('#addRest').onclick=async()=>{const name=prompt('Restaurant name:');if(!name)return;const ordering_url=prompt('The restaurant’s own online ordering URL (https://…):')||'';const address=prompt('Address (optional):')||'';try{const r=await api('/api/restaurants','POST',{name,ordering_url,address});toast(r.refresh?(r.refresh.ok?'Added and menu published':'Added; menu refresh failed: '+(r.refresh.error||'')):'Added');loadOps()}catch(e){toast(e.message)}};
+if(['#analytics','#locations','#ops'].includes(location.hash))state.tab=location.hash.slice(1);
+showTab(state.tab||'analytics');setInterval(()=>{if(state.tab==='analytics')load();else if(state.tab==='ops'&&!document.activeElement?.closest('#restList'))loadOps()},10000);
 </script>
 </body>
 </html>

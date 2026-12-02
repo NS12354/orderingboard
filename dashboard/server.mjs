@@ -5,6 +5,9 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { neon } from '@neondatabase/serverless';
+import { requestMenuRefresh, sweepMenuRefreshes, checkOrderingUrl } from '../api/_menus.js';
+import { ACTIVE, sweepOrders, placeOrder, adminRelease, confirmAndCapture, log } from '../api/_orders.js';
+import { isLive, paymentsStatus, menuWebhook, orderingWebhook, markup } from '../api/_mode.js';
 
 if (!process.env.DATABASE_URL) {
   console.error('DATABASE_URL missing. Put it in .env and run: npm run dashboard');
@@ -31,9 +34,9 @@ async function summary(q) {
           SELECT session_id, min(ts) AS a, max(ts) AS b FROM events
           WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND session_id IS NOT NULL GROUP BY session_id)
         SELECT
-          (SELECT count(*)::int FROM orders WHERE status IN ('placed', 'paid') AND ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS orders,
-          (SELECT coalesce(sum(total),0)::float FROM orders WHERE status IN ('placed', 'paid') AND ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS revenue,
-          (SELECT coalesce(sum(item_count),0)::int FROM orders WHERE status IN ('placed', 'paid') AND ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS items,
+          (SELECT count(*)::int FROM orders WHERE status IN ('placed', 'paid', 'confirmed') AND ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS orders,
+          (SELECT coalesce(sum(total),0)::float FROM orders WHERE status IN ('placed', 'paid', 'confirmed') AND ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS revenue,
+          (SELECT coalesce(sum(item_count),0)::int FROM orders WHERE status IN ('placed', 'paid', 'confirmed') AND ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS items,
           (SELECT count(*)::int FROM s) AS sessions,
           (SELECT coalesce(round(avg(extract(epoch FROM b - a)))::int,0) FROM s WHERE b > a) AS avg_session_s,
           (SELECT count(*)::int FROM events WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND kind = 'tap') AS taps,
@@ -45,7 +48,7 @@ async function summary(q) {
           count(DISTINCT session_id) FILTER (WHERE kind = 'view' AND view IN ('menu','customize'))::int AS menu,
           count(DISTINCT session_id) FILTER (WHERE kind = 'add_to_cart')::int AS cart,
           count(DISTINCT session_id) FILTER (WHERE kind = 'view' AND view = 'checkout')::int AS checkout,
-          (SELECT count(DISTINCT coalesce(session_id, order_code))::int FROM orders WHERE status IN ('placed', 'paid') AND ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS ordered
+          (SELECT count(DISTINCT coalesce(session_id, order_code))::int FROM orders WHERE status IN ('placed', 'paid', 'confirmed') AND ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc})) AS ordered
         FROM events WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND session_id IS NOT NULL`,
     sql`SELECT extract(hour FROM ts AT TIME ZONE ${tz})::int AS h, count(*)::int AS n FROM orders
         WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) GROUP BY 1 ORDER BY 1`,
@@ -62,7 +65,7 @@ async function summary(q) {
         WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND kind = 'tap' AND view = ${view}
           AND x BETWEEN 0 AND 1 AND y BETWEEN 0 AND 1
         ORDER BY ts DESC LIMIT 5000`,
-    sql`SELECT ts, order_code, channel, mode, status, restaurant_name, delivery, drop_at, item_count, total, items, instructions
+    sql`SELECT ts, order_code, channel, mode, status, review_reason, restaurant_confirmation->>'confirmation_number' AS confirmation_number, restaurant_name, delivery, drop_at, item_count, total, items, instructions
         FROM orders WHERE ts >= ${since} AND mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) ORDER BY ts DESC LIMIT 50`,
     sql`SELECT ts, mode, kind, view, target, device_id FROM events
         WHERE mode = ANY(${modes}) AND (${loc}::int IS NULL OR location_id = ${loc}) AND kind <> 'tap' ORDER BY ts DESC LIMIT 30`,
@@ -79,7 +82,54 @@ async function restaurantCatalog() {
   const src = await readFile(new URL('../menu-data.js', import.meta.url), 'utf8');
   const ctx = {};
   vm.runInNewContext(src + '\n;globalThis.__R = R;', ctx);
-  return ctx.__R.map((r, i) => ({ r: i, name: r.name, type: r.type, img: r.img, address: r.address }));
+  const list = ctx.__R.map((r, i) => ({ r: i, name: r.name, type: r.type, img: r.img, address: r.address, ready: true }));
+  // Restaurants added in the dashboard; they show on kiosks once a menu has been published.
+  for (const row of await sql`SELECT idx, name, address, menu IS NOT NULL AS ready, menu->>'type' AS type FROM restaurants ORDER BY idx`) {
+    const c = list.find(x => x.r === row.idx);
+    if (c) Object.assign(c, { name: row.name, ready: c.ready || row.ready });
+    else list.push({ r: row.idx, name: row.name, type: row.type || 'Restaurant', img: 'lobby', address: row.address, ready: row.ready });
+  }
+  return list;
+}
+
+// ---------- Restaurants, menus and orders that need a person ----------
+function integrations() {
+  const m = menuWebhook(), o = orderingWebhook(), p = paymentsStatus();
+  return { mode: isLive() ? 'live' : 'test', entree_markup: markup(), payments: p,
+           menu_webhook: !!(m.url && m.secret), ordering_webhook: !!(o.url && o.secret),
+           menu_url_host: m.url ? new URL(m.url).host : null, ordering_url_host: o.url ? new URL(o.url).host : null };
+}
+function cleanRestaurant(b) {
+  const name = String(b.name || '').trim().slice(0, 80);
+  const address = String(b.address || '').trim().slice(0, 200) || null;
+  const ordering_url = String(b.ordering_url || '').trim().slice(0, 500) || null;
+  const errors = [];
+  if (!name) errors.push('Name is required');
+  if (ordering_url) { const bad = checkOrderingUrl(ordering_url); if (bad) errors.push(bad); }
+  return { errors, v: { name, address, ordering_url } };
+}
+async function restaurantsList() {
+  await sweepMenuRefreshes();
+  return sql`SELECT idx, name, address, ordering_url, menu_version, menu_published_at, refresh_status, refresh_error, refresh_requested_at,
+                    jsonb_array_length(coalesce(menu->'items', '[]'::jsonb)) AS item_count,
+                    (SELECT count(*)::int FROM jsonb_array_elements(coalesce(menu->'items', '[]'::jsonb)) x WHERE x->5->>'k' = 'entree') AS entree_count
+             FROM restaurants ORDER BY idx`;
+}
+async function attention() {
+  await sweepOrders();
+  const orders = await sql`
+    SELECT order_code, ts, status, restaurant_name, total, restaurant_expected_total, markup_total, delivery, drop_at, pickup_at, test_mode,
+           placement_attempts, placement_id, placement_error, review_reason, restaurant_confirmation, authorized_at, items,
+           (SELECT json_agg(json_build_object('ts', l.ts, 'kind', l.kind, 'detail', l.detail) ORDER BY l.ts DESC)
+              FROM (SELECT * FROM order_log WHERE order_code = o.order_code ORDER BY ts DESC LIMIT 6) l) AS log
+    FROM orders o WHERE status = ANY(${ACTIVE}) ORDER BY ts`;
+  const batches = await sql`
+    SELECT b.id, b.drop_at, b.status, b.restaurant, l.name AS location, max(o.restaurant_name) AS restaurant_name,
+           count(o.*)::int AS orders, coalesce(sum(o.item_count), 0)::int AS items
+    FROM courier_batches b LEFT JOIN orders o ON o.batch_id = b.id AND o.status = 'confirmed' LEFT JOIN locations l ON l.id = b.location_id
+    WHERE b.drop_at IS NULL AND b.created_at > now() - interval '1 day' OR b.drop_at > now() - interval '2 hours'
+    GROUP BY b.id, l.name ORDER BY b.drop_at NULLS FIRST LIMIT 30`;
+  return { orders, batches, integrations: integrations() };
 }
 const TIME_RE = /^([01]?\d|2[0-3]):[0-5]\d$/;
 const validTz = tz => { try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; } };
@@ -161,6 +211,42 @@ async function management(req, url) {
     const [row] = await sql`UPDATE devices SET location_id = ${locId}, label = ${String(b.label || '').trim().slice(0, 60) || null}
       WHERE device_id = ${m[1]} RETURNING *`;
     return row ? [200, row] : [404, { error: 'not found' }];
+  }
+  if (p === '/api/restaurants' && req.method === 'GET') return [200, { restaurants: await restaurantsList(), integrations: integrations() }];
+  if (p === '/api/restaurants' && req.method === 'POST') {
+    const { errors, v } = cleanRestaurant(await readBody(req));
+    if (errors.length) return [400, { error: errors.join('. ') }];
+    const [row] = await sql`INSERT INTO restaurants (idx, name, address, ordering_url)
+      VALUES ((SELECT coalesce(max(idx), -1) + 1 FROM restaurants), ${v.name}, ${v.address}, ${v.ordering_url}) RETURNING idx`;
+    const refresh = v.ordering_url ? await requestMenuRefresh(row.idx) : null;
+    return [200, { idx: row.idx, refresh }];
+  }
+  m = p.match(/^\/api\/restaurants\/(\d+)$/);
+  if (m && req.method === 'PUT') {
+    const { errors, v } = cleanRestaurant(await readBody(req));
+    if (errors.length) return [400, { error: errors.join('. ') }];
+    const [row] = await sql`UPDATE restaurants SET name = ${v.name}, address = ${v.address}, ordering_url = ${v.ordering_url}, updated_at = now()
+      WHERE idx = ${+m[1]} RETURNING idx`;
+    return row ? [200, row] : [404, { error: 'not found' }];
+  }
+  m = p.match(/^\/api\/restaurants\/(\d+)\/refresh$/);
+  if (m && req.method === 'POST') return [200, await requestMenuRefresh(+m[1])];
+  if (p === '/api/attention' && req.method === 'GET') return [200, await attention()];
+  m = p.match(/^\/api\/orders\/(LD-[A-F0-9]{6})\/(retry|release|confirm)$/);
+  if (m && req.method === 'POST') {
+    const [code, action] = [m[1], m[2]];
+    const b = await readBody(req);
+    await log(code, 'admin_' + action, { note: String(b.note || '').slice(0, 200) || null });
+    if (action === 'retry') {
+      const out = await placeOrder(code, { retry: true });
+      return out.duplicate ? [400, { error: 'Only orders under review can be retried' }] : [200, out];
+    }
+    if (action === 'release') return [200, await adminRelease(code, String(b.note || 'Released by admin').slice(0, 200))];
+    const number = String(b.confirmation_number || '').trim().slice(0, 80);
+    const total = Number(b.total_charged);
+    if (!number || !Number.isFinite(total) || total < 0) return [400, { error: 'Enter the restaurant confirmation number and the total it charged' }];
+    const out = await confirmAndCapture(code, { confirmation_number: number, total_charged: total, manual: true, verified_at: new Date().toISOString() }, ['review']);
+    return out.duplicate ? [400, { error: 'Only orders under review can be confirmed manually' }] : [200, out];
   }
   return null;
 }

@@ -1,5 +1,11 @@
 {
   "functions": {
     "api/**/*.js": { "includeFiles": "menu-*.js" }
-  }
+  },
+  "rewrites": [
+    { "source": "/api/ordering-callback", "destination": "/api/callback?kind=ordering" },
+    { "source": "/api/menu-callback", "destination": "/api/callback?kind=menu" },
+    { "source": "/api/mock/menu", "destination": "/api/mock?w=menu" },
+    { "source": "/api/mock/ordering", "destination": "/api/mock?w=ordering" }
+  ]
 }

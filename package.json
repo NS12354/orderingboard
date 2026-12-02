@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dashboard": "node --env-file=.env dashboard/server.mjs",
-    "stripe:setup": "node --env-file=.env scripts/stripe-setup.mjs"
+    "stripe:setup": "node --env-file=.env scripts/stripe-setup.mjs",
+    "test:webhooks": "node --env-file=.env scripts/test-webhooks.mjs"
   },
   "dependencies": {
     "@neondatabase/serverless": "^1.0.0"

@@ -1,29 +1,66 @@
-// Server-side menu and pricing. Loads the same menu-data.js / menu-options.js the kiosk uses,
-// and recalculates every price so totals sent from a kiosk are never trusted.
+// Server-side menu and pricing. Builds the same catalog the kiosk shows: the built-in menus in
+// menu-data.js, replaced by any menu published through the menu webhook (restaurants.menu).
+// Every price is recalculated here, so totals sent from a kiosk or phone are never trusted.
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
+import { sql } from './_db.js';
+import { markup } from './_mode.js';
 
-let cache;
-function load() {
-  if (cache) return cache;
-  const read = f => readFileSync(join(process.cwd(), f), 'utf8');
-  const ctx = {};
-  vm.runInNewContext(read('menu-data.js') + '\n' + read('menu-options.js') +
-    '\n;globalThis.__m = { R, getGroups, TAX_RATE, ASAP_FEE };', ctx);
-  cache = ctx.__m;
-  return cache;
+let staticSrc;
+const read = f => readFileSync(join(process.cwd(), f), 'utf8');
+const source = () => (staticSrc ??= read('menu-data.js') + '\n' + read('menu-options.js'));
+
+// Published webhook menus, cached briefly per server instance.
+let pubCache = { at: 0, rows: null };
+export async function publishedMenus(fresh = false) {
+  if (!fresh && pubCache.rows && Date.now() - pubCache.at < 30_000) return pubCache.rows;
+  const rows = await sql`SELECT idx, menu, menu_version FROM restaurants WHERE menu IS NOT NULL ORDER BY idx`;
+  pubCache = { at: Date.now(), rows };
+  return rows;
+}
+export const menusVersion = rows => rows.map(r => `${r.idx}:${r.menu_version}`).join(',') || 'static';
+
+// A sandbox holding R (with published menus applied), getGroups, itemKind, kioskPrice, TAX_RATE, ASAP_FEE.
+const ctxCache = new Map();
+export function buildCatalog(rows, entreeMarkup = markup()) {
+  const key = menusVersion(rows) + '|' + entreeMarkup;
+  if (ctxCache.has(key)) return ctxCache.get(key);
+  const ctx = { __pub: rows.map(r => [r.idx, r.menu, r.menu_version]) };
+  vm.runInNewContext(source() + `
+    ;ENTREE_MARKUP = ${JSON.stringify(entreeMarkup)};
+    for (const [i, m, v] of __pub) R[i] = Object.assign({}, m, { version: v });
+    globalThis.__m = { R, getGroups, itemKind, kioskPrice, TAX_RATE, ASAP_FEE };`, ctx);
+  if (ctxCache.size > 4) ctxCache.delete(ctxCache.keys().next().value);
+  ctxCache.set(key, ctx.__m);
+  return ctx.__m;
+}
+export async function catalog(fresh = false) {
+  return buildCatalog(await publishedMenus(fresh));
 }
 
 const cents = n => Math.round(n * 100);
+export class MenuChanged extends Error {}
 
 // cart: [[restaurantIndex, itemIndex, qty, ["group:option", ...]], ...]  delivery: 'scheduled' | 'instant'
-export function priceCart(cart, delivery) {
-  const { R, getGroups, TAX_RATE, ASAP_FEE } = load();
+// menuVersion: the version of the restaurant menu the cart was built from ('static' for built-in menus).
+export async function priceCart(cart, delivery, menuVersion) {
+  let m = await catalog();
+  const r0 = Array.isArray(cart) && Array.isArray(cart[0]) ? cart[0][0] : null;
+  const ver = i => m.R[i]?.version || 'static';
+  if (!m.R[r0] || (menuVersion != null && ver(r0) !== menuVersion)) m = await catalog(true);
+  if (menuVersion != null && m.R[r0] && ver(r0) !== menuVersion)
+    throw new MenuChanged('This menu was just updated. Please review your cart and try again.');
+  return priceWith(m, cart, delivery);
+}
+
+export function priceWith({ R, getGroups, itemKind, kioskPrice, TAX_RATE, ASAP_FEE }, cart, delivery) {
   if (!Array.isArray(cart) || !cart.length || cart.length > 30) throw new Error('Cart is empty or too large');
   const r = cart[0][0];
   if (!R[r]) throw new Error('Unknown restaurant');
-  const lines = cart.map(([ri, j, qty, mods]) => {
+  const lines = cart.map(line => {
+    if (!Array.isArray(line)) throw new Error('Bad cart line');
+    const [ri, j, qty, mods] = line;
     if (ri !== r) throw new Error('One restaurant per order');
     const it = R[ri].items[j];
     if (!it) throw new Error('Unknown item');
@@ -43,14 +80,29 @@ export function priceCart(cart, delivery) {
       const n = picked.get(gi)?.length || 0;
       if (g.required && !n) throw new Error(`Choose ${g.name.toLowerCase()} for ${it[0]}`);
       if (!g.multi && n > 1) throw new Error(`Only one ${g.name.toLowerCase()} allowed`);
+      if (g.max && n > g.max) throw new Error(`Up to ${g.max} ${g.name.toLowerCase()} allowed`);
     });
-    const options = [...picked].flatMap(([g, os]) => os.map(o => groups[g].options[o]));
-    const unit = cents(it[1]) + options.reduce((s, o) => s + cents(o.price), 0);
-    return { item: it[0], qty, options: options.map(o => o.name).join(' · ') || 'Standard', unit_cents: unit, line_cents: unit * qty };
+    const chosen = [...picked].flatMap(([g, os]) => os.map(o => ({ group: groups[g].name, option: groups[g].options[o].name, price_cents: cents(groups[g].options[o].price) })));
+    const modCents = chosen.reduce((s, o) => s + o.price_cents, 0);
+    const unit = cents(kioskPrice(ri, j)) + modCents;          // what the customer pays
+    const baseUnit = cents(it[1]) + modCents;                  // what the restaurant charges
+    return {
+      item: it[0], item_id: it[5]?.id || `${ri}:${j}`, kind: itemKind(ri, j), qty,
+      options: chosen.map(o => o.option).join(' · ') || 'Standard',
+      modifiers: chosen.map(o => ({ group: o.group, option: o.option, base_price: o.price_cents / 100 })),
+      unit_cents: unit, line_cents: unit * qty, base_unit_cents: baseUnit, base_line_cents: baseUnit * qty,
+    };
   });
   const subtotal = lines.reduce((s, l) => s + l.line_cents, 0);
   const tax = Math.round(subtotal * TAX_RATE);
   const fee = delivery === 'instant' ? cents(ASAP_FEE) : 0;
-  return { restaurant: r, restaurant_name: R[r].name, lines, subtotal, tax, fee, total: subtotal + tax + fee,
-           item_count: lines.reduce((n, l) => n + l.qty, 0) };
+  const baseSubtotal = lines.reduce((s, l) => s + l.base_line_cents, 0);
+  return {
+    restaurant: r, restaurant_name: R[r].name, menu_version: R[r].version || 'static', lines,
+    subtotal, tax, fee, total: subtotal + tax + fee, item_count: lines.reduce((n, l) => n + l.qty, 0),
+    markup_total: subtotal - baseSubtotal,
+    restaurant_subtotal: baseSubtotal,
+    // Expected restaurant-side total: base prices plus estimated sales tax (the restaurant computes the real tax).
+    restaurant_expected_total: baseSubtotal + Math.round(baseSubtotal * TAX_RATE),
+  };
 }

@@ -1,0 +1,335 @@
+# Menu and ordering webhooks
+
+This page is the contract between the ordering board and the two external workflows:
+
+- the **menu workflow** reads a restaurant's own online ordering site and returns its menu;
+- the **ordering workflow** places a real pickup order on that site and pays with the company's approved payment method.
+
+Until those workflows exist, **test mode** uses built-in mocks (`api/mock.js`) that follow the same contract.
+
+## Modes and settings
+
+All settings are Vercel environment variables. Secrets are also kept in the local `.env` for the dashboard. They are never sent to the browser.
+
+| Variable | Purpose |
+|---|---|
+| `INTEGRATIONS_MODE` | `live` uses the real webhooks and the live Stripe key. Anything else, including unset, is **test mode**. |
+| `MENU_WEBHOOK_URL` / `ORDERING_WEBHOOK_URL` | Live workflow endpoints (https). |
+| `MENU_WEBHOOK_URL_TEST` / `ORDERING_WEBHOOK_URL_TEST` | Optional test-mode endpoints. They default to the built-in mocks `/api/mock/menu` and `/api/mock/ordering`. |
+| `MENU_WEBHOOK_SECRET` / `ORDERING_WEBHOOK_SECRET` | Shared HMAC secrets, one per workflow, used in both directions. |
+| `STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET` | Live Stripe. Used only when `INTEGRATIONS_MODE=live`. |
+| `STRIPE_TEST_SECRET_KEY` + `STRIPE_TEST_WEBHOOK_SECRET` | Stripe test mode. Used in test mode. |
+| `ENTREE_MARKUP` | Dollars added per entrée unit. Default `2`. |
+| `PLACEMENT_TIMEOUT_MIN` | Minutes to wait for a restaurant result before an order is flagged for review. Default `10`. |
+| `PICKUP_LEAD_MIN` | The pickup time sent to the restaurant is the lobby drop time minus this many minutes. Default `25`. |
+
+Customer payments switch on only when the Stripe key matches the mode **and** an ordering workflow is configured. A live card is therefore never charged for an order that no restaurant will receive. Until then, kiosks show "Simulate Payment".
+
+## Signatures (both directions)
+
+Every request uses the same signature scheme. That covers requests from the board to a workflow, and callbacks from a workflow to the board.
+
+The signature header looks like this:
+
+```
+X-Lobby-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw request body>")>
+```
+
+- **Board → workflow:** each workflow must verify the header on every request it receives.
+- **Workflow → board:** the board rejects a callback with `401` if its signature is wrong, or if `t` is more than 5 minutes off.
+- **Secrets:** use the menu secret for menu requests and the ordering secret for order requests.
+
+Card details never appear in any payload.
+
+---
+
+## 1. Menu creation webhook
+
+An admin triggers it from the dashboard: **Restaurants & orders → Add restaurant** or **Refresh menu**.
+
+**Ordering URL:** this must be the restaurant's own ordering site. Delivery-marketplace URLs (Uber Eats, DoorDash, Grubhub and similar) are rejected, because their terms forbid automated ordering.
+
+### Request: `POST MENU_WEBHOOK_URL`
+
+```json
+{
+  "type": "menu.create",
+  "version": 1,
+  "request_id": "6c1f…uuid",
+  "test_mode": true,
+  "restaurant": { "id": 3, "name": "Falafel House", "address": "12 Main St" },
+  "ordering_url": "https://order.falafelhouse.com/",
+  "kiosk_locations": [{ "id": 1, "name": "Main lobby", "address": null, "timezone": "America/Los_Angeles" }],
+  "callback_url": "https://orderingboard.vercel.app/api/menu-callback"
+}
+```
+
+The request also carries an `Idempotency-Key` header set to `request_id`. The board waits up to 110 seconds.
+
+### Response: one of three
+
+1. **Synchronous:** `200 {"status":"ok","menu":{…}}`. The board publishes the menu immediately.
+2. **Asynchronous:** `202 {"status":"accepted"}`. The workflow then sends a signed `POST callback_url` with:
+   ```json
+   {"type":"menu.result","request_id":"<same>","restaurant_id":3,"status":"ok","menu":{…}}
+   ```
+   or, if it failed:
+   ```json
+   {"status":"error","error":"why"}
+   ```
+   - A callback whose `request_id` doesn't match the latest refresh returns `409` and is ignored.
+   - A refresh with no callback within 15 minutes becomes an error.
+3. **Error:** `{"status":"error","error":"…"}` or any non-2xx response.
+
+### Menu object
+
+```json
+{
+  "currency": "USD",
+  "restaurant": { "cuisine": "Mediterranean", "description": "…", "image_url": "https://…" },
+  "categories": [
+    {
+      "name": "Mains",
+      "items": [
+        {
+          "id": "plate-12",
+          "name": "Chicken Plate",
+          "description": "…",
+          "base_price": 14.50,
+          "kind": "entree",
+          "available": true,
+          "image_url": "https://…",
+          "modifier_groups": [
+            {
+              "name": "Sauce", "required": true, "max_select": 1,
+              "options": [ { "name": "Garlic", "price": 0, "available": true } ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+Field rules:
+
+- **`base_price`** is the restaurant's own price, in dollars, with at most 2 decimal places.
+- **`kind`** is one of `entree`, `side`, `drink`, `dessert` or `other`. Only `entree` items get the kiosk markup.
+- **`id`** is required and must be unique. It is sent back to the ordering workflow as `item_id`.
+
+### Validation
+
+A menu is published only if every rule passes. Otherwise the error is shown in the dashboard and **the last valid menu stays live**.
+
+- `currency` is `USD`.
+- 1–40 categories and at most 400 items.
+- Names are present and of reasonable length.
+- Prices are valid: items 0–500, options 0–100.
+- `kind` is a valid value.
+- `available` is a boolean.
+- Image URLs use https.
+- At most 15 modifier groups per item and 1–40 options per group.
+- `max_select` is between 1 and the number of options.
+- A required group has at least one available option.
+- At least one item is available.
+
+What happens to unavailable items and options:
+
+- Unavailable items are hidden on the kiosk.
+- Unavailable options are left out.
+- Categories with no available items are dropped.
+
+### Menu versions and open carts
+
+Each published menu gets a version hash. A cart records the version it was built from.
+
+If the menu changes before payment, checkout returns `409` and the phone asks the customer to rebuild the cart. Kiosks never swap a menu while a cart is open.
+
+---
+
+## 2. Pricing
+
+| | Restaurant (sent to the workflow) | Kiosk (shown and charged) |
+|---|---|---|
+| Entrée | `base_price` | `base_price + ENTREE_MARKUP` per unit |
+| Side, drink, dessert, other | `base_price` | same |
+| Modifiers | option price | same |
+
+- The kiosk shows the kiosk price everywhere: on the menu, the item screen, the cart, the phone checkout and the Stripe payment page.
+- The server recomputes every price; it never trusts the browser.
+- Built-in menus classify items by category. Naan & breads, rice, soup, desserts, sides and drinks are not entrées.
+
+Each order stores these amounts:
+
+- `subtotal` and `total`: what the customer pays;
+- `restaurant_subtotal`: base prices;
+- `markup_total`;
+- `restaurant_expected_total`: base prices plus estimated tax.
+
+---
+
+## 3. Order placement webhook
+
+### Flow
+
+1. The customer pays on their phone. Stripe Checkout only **authorizes** the card (`capture_method=manual`).
+2. Stripe sends `checkout.session.completed` to `/api/stripe-webhook`. The signature is verified.
+3. The board then retrieves the PaymentIntent and checks three things:
+   - its status is `requires_capture`;
+   - its metadata names this order;
+   - the authorized amount equals the order total.
+4. The order moves `pending → authorized` exactly once. It is a conditional update, so Stripe retries cannot place it twice.
+5. The board sends the placement webhook and the order becomes `placing`.
+6. A signed result callback arrives:
+   - **confirmed and verified** → `capturing` → the card is captured → `confirmed` → the order is added to the courier batch for its drop;
+   - **failed** → `releasing` → the authorization is cancelled → `canceled`. The customer is not charged.
+7. Anything unclear goes to `review`, and **nothing is retried automatically**:
+   - no answer, a non-2xx response, or `accepted` not `true`;
+   - no result within `PLACEMENT_TIMEOUT_MIN` minutes;
+   - a missing confirmation number;
+   - the restaurant charged more than expected plus the larger of $1 or 5%;
+   - the capture failed.
+
+   In the dashboard a person can do one of three things:
+   - **Retry placement**: same kiosk order ID and `attempt` + 1;
+   - **Confirm manually** with the restaurant's confirmation number, which captures the payment;
+   - **Release card hold**.
+
+**What the customer sees:** customer screens show "Placing your order…" until the status is `confirmed`. Being accepted by the webhook is never shown as success.
+
+### Request: `POST ORDERING_WEBHOOK_URL`
+
+Headers:
+
+- `Idempotency-Key: <kiosk_order_id>`
+- `X-Lobby-Signature: …`
+
+```json
+{
+  "type": "order.place",
+  "version": 1,
+  "kiosk_order_id": "LD-3F9A1C",
+  "attempt": 1,
+  "test_mode": false,
+  "callback_url": "https://orderingboard.vercel.app/api/ordering-callback",
+  "restaurant": { "id": 0, "name": "Chaat Corner", "address": "320 3rd Street", "ordering_url": "https://…" },
+  "fulfillment": {
+    "type": "pickup",
+    "pickup_at": "2026-12-03T02:05:00.000Z",
+    "timezone": "America/Los_Angeles",
+    "pickup_name": "Lobby LD-3F9A1C"
+  },
+  "items": [
+    {
+      "item_id": "0:1",
+      "name": "Butter Chicken",
+      "quantity": 2,
+      "base_unit_price": 16.49,
+      "modifiers": [ { "group": "Spice level", "option": "Mild", "base_price": 0 } ]
+    }
+  ],
+  "expected": { "currency": "USD", "subtotal": 32.98, "total": 35.82 },
+  "payment": { "method": "company_approved_method" }
+}
+```
+
+Field notes:
+
+- **`pickup_at`:** `null` means as soon as possible.
+- **`base_unit_price`:** this includes the item only. Modifier prices are listed separately in `modifiers`.
+- **`expected.total`:** this is the base subtotal plus estimated tax. The restaurant computes the real tax.
+- **Idempotency:** the ordering workflow **must** treat `kiosk_order_id` as an idempotency key and never place the same kiosk order twice, even on a retry. If the order was already placed, it should report the existing result again.
+
+### Response
+
+`202 {"accepted": true, "placement_id": "abc123"}` means only that the request was received. It is not a confirmation. Anything else, or no answer within 20 seconds, puts the order into review.
+
+### Result callback: `POST /api/ordering-callback` (signed)
+
+When the restaurant confirms:
+
+```json
+{
+  "type": "order.result",
+  "kiosk_order_id": "LD-3F9A1C",
+  "placement_id": "abc123",
+  "status": "confirmed",
+  "restaurant_confirmation": {
+    "confirmation_number": "A-1042",
+    "restaurant_order_id": "998877",
+    "pickup_at": "2026-12-03T02:05:00Z",
+    "subtotal": 32.98,
+    "total_charged": 35.82
+  }
+}
+```
+
+When the restaurant rejects the order:
+
+```json
+{
+  "type": "order.result",
+  "kiosk_order_id": "LD-3F9A1C",
+  "placement_id": "abc123",
+  "status": "failed",
+  "failure": { "code": "item_unavailable", "message": "Out of butter chicken", "retryable": false }
+}
+```
+
+Only send `failed` when it is certain that **no** order exists at the restaurant, because it releases the customer's card hold.
+
+Responses from the board:
+
+| Response | Meaning |
+|---|---|
+| `200` | Processed. Duplicate callbacks return `{"duplicate":true}`. |
+| `401` | Bad signature. |
+| `404` | Unknown order. |
+| `409` | The `placement_id` doesn't match the order. |
+
+---
+
+## Test mode hints (built-in mocks)
+
+Menu mock: these strings in the ordering URL change its behavior.
+
+| Ordering URL contains | Behavior |
+|---|---|
+| `mock-fail` | Returns HTTP 500. |
+| `mock-invalid` | Returns a malformed menu. |
+| `mock-async` | Returns 202, then sends a signed callback. |
+
+Without these, restaurants 0–2 return their built-in menus and new restaurants return a sample menu.
+
+Ordering mock: these strings in the delivery instructions change its behavior.
+
+| Delivery instructions contain | Behavior |
+|---|---|
+| `mock:fail` | The restaurant rejects the order. |
+| `mock:timeout` | No result arrives. |
+| `mock:unclear` | Returns HTTP 500. |
+| `mock:overcharge` | The restaurant total is 50% higher than expected. |
+
+Without these, the order is confirmed.
+
+`npm run test:webhooks` runs all of these paths end to end against the database, with Stripe stubbed. It deletes its test rows afterwards.
+
+## Stripe key permissions
+
+A restricted live key (`rk_live_…`) needs these permissions:
+
+- **Checkout Sessions: write**
+- **PaymentIntents: write** (to read, capture and cancel authorizations)
+- **Webhook Endpoints: write**, needed only for `npm run stripe:setup`
+
+The webhook endpoint needs these events:
+
+- `checkout.session.completed`
+- `checkout.session.async_payment_succeeded`
+- `checkout.session.async_payment_failed`
+- `checkout.session.expired`
+- `charge.refunded`
+- `payment_intent.canceled`
+
+Card authorizations expire after about 7 days, so resolve review items promptly.

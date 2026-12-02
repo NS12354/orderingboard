@@ -2,6 +2,8 @@
 // schedule, plus the server clock so kiosks never depend on the device's own clock or time zone.
 // Locations and device assignments are edited in the local dashboard.
 import { sql, str, allow } from './_db.js';
+import { paymentsStatus, markup } from './_mode.js';
+import { publishedMenus, menusVersion } from './_menu.js';
 
 export default async function handler(req, res) {
   if (!allow(req, res, ['GET'])) return;
@@ -21,10 +23,9 @@ export default async function handler(req, res) {
   if (!loc) [loc] = await sql`SELECT * FROM locations ORDER BY id LIMIT 1`;
   res.status(200).json({
     server_now: Date.now(),
-    payments: {
-      enabled: !!(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET),
-      mode: /^(sk|rk)_live_/.test(process.env.STRIPE_SECRET_KEY || '') ? 'live' : 'test',
-    },
+    payments: paymentsStatus(),
+    pricing: { entree_markup: markup() },
+    menus_version: menusVersion(await publishedMenus()),
     location: loc && {
       id: loc.id, slug: loc.slug, name: loc.name, brand: loc.brand, address: loc.address,
       timezone: loc.timezone, cutoff_min: loc.cutoff_min, restaurants: loc.restaurants, active: loc.active,
