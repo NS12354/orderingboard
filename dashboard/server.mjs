@@ -7,6 +7,8 @@ import vm from 'node:vm';
 import { neon } from '@neondatabase/serverless';
 import { requestMenuRefresh, sweepMenuRefreshes, checkOrderingUrl } from '../api/_menus.js';
 import { ACTIVE, sweepOrders, placeOrder, adminRelease, confirmAndCapture, log } from '../api/_orders.js';
+import { reconcile, onSite } from '../api/_audit.js';
+import { discover, addCandidate } from '../api/_discover.js';
 import { isLive, paymentsStatus, menuWebhook, orderingWebhook, markup } from '../api/_mode.js';
 
 if (!process.env.DATABASE_URL) {
@@ -90,6 +92,51 @@ async function restaurantCatalog() {
     else list.push({ r: row.idx, name: row.name, type: row.type || 'Restaurant', img: 'lobby', address: row.address, ready: row.ready });
   }
   return list;
+}
+
+// ---------- Agent audit: every link pulled, every step, cross-checked with the touch screen ----------
+async function auditRuns() {
+  return sql`
+    SELECT r.run_kind, r.run_ref, r.attempt, r.status, r.started_at, r.finished_at, r.allowed_host, r.fingerprint, r.check_result,
+           coalesce(rs.name, o.restaurant_name, l.name) AS restaurant_name, o.status AS order_status,
+           (SELECT count(*)::int FROM agent_steps s WHERE s.run_kind = r.run_kind AND s.run_ref = r.run_ref AND s.attempt = r.attempt AND s.source <> 'board') AS steps,
+           (SELECT count(*)::int FROM agent_steps s WHERE s.run_kind = r.run_kind AND s.run_ref = r.run_ref AND s.attempt = r.attempt AND s.url IS NOT NULL) AS links
+    FROM agent_runs r LEFT JOIN restaurants rs ON rs.idx = r.restaurant
+      LEFT JOIN orders o ON r.run_kind = 'order' AND o.order_code = r.run_ref
+      LEFT JOIN locations l ON r.run_kind = 'discovery' AND l.id = r.restaurant
+    ORDER BY r.started_at DESC LIMIT 100`;
+}
+async function auditLinks() {
+  const rows = await sql`
+    SELECT s.received_at, s.step_ts, s.run_kind, s.run_ref, s.attempt, s.source, s.seq, s.action, s.url, s.host, s.result, r.allowed_host
+    FROM agent_steps s LEFT JOIN agent_runs r USING (run_kind, run_ref, attempt)
+    WHERE s.url IS NOT NULL ORDER BY s.received_at DESC, s.seq DESC LIMIT 300`;
+  return rows.map(x => ({ ...x, on_site: x.run_kind === 'discovery' || x.source === 'board' ? null : onSite(x.host, x.allowed_host) }));
+}
+async function auditRun(kind, ref, attempt) {
+  const [run] = await sql`SELECT * FROM agent_runs WHERE run_kind = ${kind} AND run_ref = ${ref} AND attempt = ${attempt}`;
+  if (!run) return { error: 'not found' };
+  const steps = await sql`SELECT * FROM agent_steps WHERE run_kind = ${kind} AND run_ref = ${ref} AND attempt = ${attempt} ORDER BY source = 'board' DESC, seq`;
+  const out = { run, steps: steps.map(x => ({ ...x, on_site: x.source === 'board' || kind === 'discovery' ? null : onSite(x.host, run.allowed_host) })) };
+  if (kind !== 'order') return out;
+  const [order] = await sql`SELECT order_code, ts, status, session_id, device_id, restaurant_name, items, total, restaurant_expected_total, review_reason,
+                                   restaurant_confirmation FROM orders WHERE order_code = ${ref}`;
+  out.order = order;
+  // What the customer actually did on the touch screen in the session that produced this order.
+  out.touch = order?.session_id ? await sql`
+    SELECT ts, kind, view, target, data FROM events
+    WHERE session_id = ${order.session_id} AND kind IN ('tap', 'view', 'add_to_cart', 'cart_change', 'cart_final', 'payment_started', 'session_start')
+    ORDER BY ts LIMIT 400` : [];
+  const finalCart = [...out.touch].reverse().find(e => e.kind === 'cart_final')?.data?.cart || null;
+  out.check = reconcile(order, steps, run.allowed_host);
+  // Touch screen vs order record: the cart shown on the kiosk at checkout must equal what was sent to the agent.
+  const key = l => `${l.item_id}|${l.qty}|${l.options ?? ''}`;
+  out.touch_vs_order = finalCart ? {
+    kiosk_cart: finalCart,
+    matches: JSON.stringify(finalCart.map(key).sort()) === JSON.stringify((order.items || []).map(l => key({ ...l, options: l.options })).sort()),
+  } : null;
+  out.log = await sql`SELECT ts, kind, detail FROM order_log WHERE order_code = ${ref} ORDER BY ts`;
+  return out;
 }
 
 // ---------- Restaurants, menus and orders that need a person ----------
@@ -192,6 +239,8 @@ async function management(req, url) {
     const catalog = await restaurantCatalog();
     const { errors, value: v } = cleanLocation(await readBody(req), catalog);
     if (errors.length) return [400, { error: errors.join('. ') }];
+    // A new address must be geocoded again for restaurant discovery.
+    await sql`UPDATE locations SET lat = NULL, lon = NULL WHERE id = ${+m[1]} AND address IS DISTINCT FROM ${v.address}`;
     const [row] = await sql`UPDATE locations SET name = ${v.name}, brand = ${v.brand}, address = ${v.address}, timezone = ${v.timezone},
       cutoff_min = ${v.cutoff_min}, restaurants = ${JSON.stringify(v.restaurants)}::jsonb, active = ${v.active}, updated_at = now()
       WHERE id = ${+m[1]} RETURNING *`;
@@ -232,6 +281,28 @@ async function management(req, url) {
   m = p.match(/^\/api\/restaurants\/(\d+)\/refresh$/);
   if (m && req.method === 'POST') return [200, await requestMenuRefresh(+m[1])];
   if (p === '/api/attention' && req.method === 'GET') return [200, await attention()];
+  if (p === '/api/discover' && req.method === 'POST') {
+    const b = await readBody(req);
+    const loc = Number.parseInt(b.location_id, 10);
+    const radius = Math.min(5000, Math.max(200, Math.round(Number(b.radius_m) || 1500)));
+    const limit = Math.min(60, Math.max(1, Math.round(Number(b.limit) || 25)));
+    const autoAdd = Math.min(10, Math.max(0, Math.round(Number(b.auto_add) || 0)));
+    try { return [200, await discover(loc, { radius, limit, autoAdd })]; } catch (e) { return [400, { error: e.message }]; }
+  }
+  if (p === '/api/candidates' && req.method === 'GET') {
+    const loc = Number.parseInt(url.searchParams.get('loc'), 10);
+    return [200, { candidates: await sql`SELECT * FROM restaurant_candidates WHERE (${Number.isInteger(loc) ? loc : null}::int IS NULL OR location_id = ${Number.isInteger(loc) ? loc : null}) ORDER BY location_id, distance_m LIMIT 200` }];
+  }
+  m = p.match(/^\/api\/candidates\/(\d+)\/(add|dismiss)$/);
+  if (m && req.method === 'POST') {
+    if (m[2] === 'dismiss') { await sql`UPDATE restaurant_candidates SET status = 'dismissed' WHERE id = ${+m[1]} AND status <> 'added'`; return [200, { ok: true }]; }
+    const out = await addCandidate(+m[1]);
+    return out.error ? [400, out] : [200, out];
+  }
+  if (p === '/api/audit' && req.method === 'GET') return [200, await auditRuns()];
+  if (p === '/api/audit/links' && req.method === 'GET') return [200, await auditLinks()];
+  m = p.match(/^\/api\/audit\/(order|menu|discovery)\/([A-Za-z0-9_-]{1,80})\/(\d+)$/);
+  if (m && req.method === 'GET') return [200, await auditRun(m[1], m[2], +m[3])];
   m = p.match(/^\/api\/orders\/(LD-[A-F0-9]{6})\/(retry|release|confirm)$/);
   if (m && req.method === 'POST') {
     const [code, action] = [m[1], m[2]];

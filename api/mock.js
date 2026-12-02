@@ -8,7 +8,10 @@
 //   menu:     ordering URL containing "mock-fail" -> HTTP 500, "mock-invalid" -> malformed menu,
 //             "mock-async" -> 202 then a signed callback
 //   ordering: delivery instructions containing "mock:fail" -> restaurant rejects, "mock:timeout" -> no answer,
-//             "mock:unclear" -> HTTP 500, "mock:overcharge" -> restaurant total far above expected
+//             "mock:unclear" -> HTTP 500, "mock:overcharge" -> restaurant total far above expected,
+//             "mock:drift" -> agent picks a different option than the customer, "mock:nosteps" -> no steps reported,
+//             "mock:offsite" -> agent visits a link outside the restaurant's site
+// Both mocks report the agent's steps (every link pulled, every click) like a real agent would.
 import { verify, sign } from './_sign.js';
 import { isLive, SITE } from './_mode.js';
 import { sql } from './_db.js';
@@ -75,12 +78,21 @@ export async function POST(request) {
     const url = String(p.ordering_url || '');
     if (url.includes('mock-fail')) return json({ status: 'error', error: 'Mock: ordering site unreachable' }, 500);
     let menu = staticMenu(p.restaurant?.id) || sampleMenu(p.restaurant?.name || 'Mock restaurant');
+    const t = Date.now(), at = i => new Date(t + i * 900).toISOString();
+    const base = url.replace(/\/$/, '');
+    const steps = [
+      { seq: 1, ts: at(1), action: 'navigate', url, result: 'ok', target: 'Ordering site home' },
+      { seq: 2, ts: at(2), action: 'click', target: 'button: Order online', result: 'ok' },
+      { seq: 3, ts: at(3), action: 'navigate', url: base + '/menu', result: 'ok' },
+      ...menu.categories.map((c, i) => ({ seq: 4 + i, ts: at(4 + i), action: 'extract_menu', url: base + '/menu#' + encodeURIComponent(c.name),
+                                          target: c.name, result: 'ok', detail: { items: c.items.length } })),
+    ];
     if (url.includes('mock-invalid')) menu = { currency: 'USD', categories: [{ name: 'Mains', items: [{ name: 'No id or price' }] }] };
     if (url.includes('mock-async')) {
-      await post(p.callback_url, { type: 'menu.result', request_id: p.request_id, restaurant_id: p.restaurant.id, status: 'ok', menu }, secret);
+      await post(p.callback_url, { type: 'menu.result', request_id: p.request_id, restaurant_id: p.restaurant.id, status: 'ok', menu, steps }, secret);
       return json({ status: 'accepted' }, 202);
     }
-    return json({ status: 'ok', menu });
+    return json({ status: 'ok', menu, steps });
   }
 
   // ordering
@@ -88,6 +100,29 @@ export async function POST(request) {
   const hint = (o?.instructions || '').toLowerCase();
   if (hint.includes('mock:unclear')) return json({ error: 'Mock: internal error' }, 500);
   const placementId = 'MOCK-' + randomBytes(4).toString('hex').toUpperCase();
+  // The steps a browser agent would take for this cart.
+  const t = Date.now(), at = i => new Date(t + i * 700).toISOString();
+  const site = (p.restaurant?.ordering_url || 'https://order.mock-restaurant.test/').replace(/\/$/, '');
+  const steps = [{ action: 'navigate', url: site, target: 'Ordering site home' }];
+  (p.items || []).forEach((it, n) => {
+    steps.push({ action: 'navigate', url: `${site}/item/${encodeURIComponent(it.item_id)}` },
+               { action: 'select_item', item_id: it.item_id, item_name: it.name, target: 'card: ' + it.name });
+    (it.modifiers || []).forEach((m, k) => {
+      const drift = hint.includes('mock:drift') && n === 0 && k === 0;
+      steps.push({ action: 'select_modifier', item_id: it.item_id, modifier: { group: m.group, option: drift ? m.option + ' (substituted)' : m.option }, target: 'option: ' + m.option });
+    });
+    steps.push({ action: 'set_quantity', item_id: it.item_id, quantity: it.quantity }, { action: 'add_to_cart', item_id: it.item_id, target: 'button: Add to order' });
+  });
+  if (hint.includes('mock:offsite')) steps.push({ action: 'navigate', url: 'https://ads.tracker.test/pixel' });
+  steps.push({ action: 'view_cart', url: site + '/cart' }, { action: 'checkout', url: site + '/checkout' },
+             { action: 'set_pickup_time', target: 'Pickup ' + (p.fulfillment?.pickup_at || 'ASAP'), detail: { pickup_at: p.fulfillment?.pickup_at || null } },
+             { action: 'submit_payment', target: 'Company payment method (on file at the restaurant site)' },
+             { action: 'submit_order', target: 'button: Place pickup order' },
+             { action: 'read_confirmation', url: site + '/confirmation', target: 'Confirmation page' });
+  steps.forEach((st, i) => Object.assign(st, { seq: i + 1, ts: at(i + 1), result: 'ok' }));
+  const reported = hint.includes('mock:nosteps') ? [] : steps;
+  const half = Math.ceil(reported.length / 2);
+  if (half) await post(p.callback_url, { type: 'agent.steps', kiosk_order_id: p.kiosk_order_id, attempt: p.attempt, steps: reported.slice(0, half) }, secret);
   if (!hint.includes('mock:timeout')) {
     const expected = p.expected?.total || 0;
     const result = hint.includes('mock:fail')
@@ -98,7 +133,7 @@ export async function POST(request) {
           subtotal: p.expected?.subtotal || 0,
           total_charged: hint.includes('mock:overcharge') ? Math.round(expected * 150) / 100 : expected,
         } };
-    await post(p.callback_url, { type: 'order.result', kiosk_order_id: p.kiosk_order_id, placement_id: placementId, ...result }, secret);
+    await post(p.callback_url, { type: 'order.result', kiosk_order_id: p.kiosk_order_id, attempt: p.attempt, placement_id: placementId, steps: reported.slice(half), ...result }, secret);
   }
   return json({ accepted: true, placement_id: placementId }, 202);
 }

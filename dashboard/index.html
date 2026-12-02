@@ -94,7 +94,8 @@ select:focus,input:focus{outline:2px solid var(--series);outline-offset:1px}
 .actions .spacer{flex:1}
 main[hidden]{display:none}
 .tag.st-confirmed,.tag.st-paid{background:color-mix(in srgb,var(--good) 18%,transparent);color:var(--good);border-color:transparent}.tag.st-pending,.tag.st-authorized,.tag.st-placing,.tag.st-capturing,.tag.st-releasing{color:var(--warn)}.tag.st-review{background:#fde8e8;color:#8a1c1c;border-color:#f5c2c2}.tag.st-canceled{text-decoration:line-through}
-.ops-row td{vertical-align:top}.ops-row input[type=text]{width:100%;min-width:180px}.mode-test{background:#fff4d6;color:#7a5200;border-color:#f0d58a}.mode-live{background:#e3f6e8;color:#14612b;border-color:#a9dcb7}.log{font-size:11px;color:var(--text-3);margin-top:4px}.rowbtns{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.tag.st-expired,.tag.st-failed,.tag.st-refunded{text-decoration:line-through}
+.ops-row td{vertical-align:top}.ops-row input[type=text]{width:100%;min-width:180px}.mode-test{background:#fff4d6;color:#7a5200;border-color:#f0d58a}.mode-live{background:#e3f6e8;color:#14612b;border-color:#a9dcb7}.ok{color:var(--good);font-weight:600}.bad{color:#b42318;font-weight:600}.warn{color:var(--warn)}tr.pick{cursor:pointer}tr.pick:hover td{background:var(--surface-2)}td.url{max-width:420px;word-break:break-all;font-size:12px}.cols3{display:grid;grid-template-columns:1fr;gap:14px}@media(min-width:1100px){.cols3{grid-template-columns:1fr 1fr}}
+.log{font-size:11px;color:var(--text-3);margin-top:4px}.rowbtns{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}.tag.st-expired,.tag.st-failed,.tag.st-refunded{text-decoration:line-through}
 .form label.switch{flex-direction:row;align-items:center;font-weight:500}
 #toast{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:var(--text);color:var(--surface);padding:9px 16px;border-radius:9px;font-size:13px;opacity:0;transition:opacity .2s;pointer-events:none;z-index:60}
 #toast.show{opacity:1}
@@ -105,7 +106,7 @@ code{font-size:12px}
 <body>
 <header>
   <h1>Ordering Board <small>localhost</small></h1>
-  <nav class="tabs" role="tablist"><button data-tab="analytics" role="tab">Analytics</button><button data-tab="locations" role="tab">Locations &amp; devices</button><button data-tab="ops" role="tab">Restaurants &amp; orders <span class="tag" id="attnCount" hidden></span></button></nav>
+  <nav class="tabs" role="tablist"><button data-tab="analytics" role="tab">Analytics</button><button data-tab="locations" role="tab">Locations &amp; devices</button><button data-tab="ops" role="tab">Restaurants &amp; orders <span class="tag" id="attnCount" hidden></span></button><button data-tab="audit" role="tab">Agent audit</button></nav>
   <span class="live" id="live"><i></i><span id="liveText">Connecting…</span></span>
   <div class="filters" id="analyticsFilters">
     <select id="locFilter" aria-label="Location"><option value="">All locations</option></select>
@@ -186,12 +187,34 @@ code{font-size:12px}
     <div id="attn" style="overflow:auto"></div>
   </section>
   <section class="card span-12">
+    <h2>Find nearby restaurants</h2><p class="hint">Searches around a kiosk location's address, closest first. It opens each restaurant's own website and keeps only those with online ordering there or through their direct-ordering provider (Toast, Square, ChowNow…). Delivery marketplaces are never used. The closest matches can be added automatically, and their menus are pulled straight away. Every link it opens is listed under Agent audit.</p>
+    <div class="rowbtns" style="align-items:center">
+      <select id="discLoc" aria-label="Location"></select>
+      <select id="discRadius" aria-label="Search radius"><option value="500">0.5 km</option><option value="1000">1 km</option><option value="1500" selected>1.5 km</option><option value="3000">3 km</option></select>
+      <label class="muted" style="font-size:13px">Auto-add closest <input type="number" id="discAuto" min="0" max="10" value="5" style="width:56px"> with online ordering</label>
+      <button class="btn small" id="discGo">Find restaurants</button>
+    </div>
+    <div id="candidates" style="overflow:auto;margin-top:10px"></div>
+  </section>
+  <section class="card span-12">
     <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><div><h2 style="margin:0">Restaurants &amp; menus</h2><p class="hint">Add the restaurant's own ordering URL, then refresh to pull its menu through the menu webhook. A failed refresh keeps the last valid menu.</p></div><button class="btn small" id="addRest">+ Add restaurant</button></div>
     <div id="restList" style="overflow:auto"></div>
   </section>
   <section class="card span-12">
     <h2>Courier batches</h2><p class="hint">Confirmed orders grouped per drop</p>
     <div id="batches"></div>
+  </section>
+</main>
+<main id="auditView" hidden>
+  <div class="err" id="auditErr"></div>
+  <section class="card span-12">
+    <h2>Agent runs</h2><p class="hint">Every menu pull, restaurant search and restaurant order the agents ran. For orders, the agent's own steps are rebuilt into a cart and compared line by line with the cart the customer built on the touch screen. A mismatch stops the card charge and sends the order to review. Same cart → same path: the fingerprint must not change between orders.</p>
+    <div id="runs" style="overflow:auto"></div>
+  </section>
+  <section class="card span-12" id="runDetail" hidden></section>
+  <section class="card span-12">
+    <h2>Every link pulled</h2><p class="hint">Latest 300 links opened by the board (requests it made), restaurant discovery, or the agents. Agent links outside the restaurant's ordering site are flagged.</p>
+    <div id="links" style="overflow:auto"></div>
   </section>
 </main>
 <div id="toast" role="status"></div>
@@ -287,7 +310,7 @@ async function load(){
   }catch(e){$('#err').style.display='block';$('#err').textContent='Could not load data: '+e.message;$('#live').classList.remove('on');$('#liveText').textContent='Offline'}
 }
 /* ---------- Tabs ---------- */
-function showTab(t){state.tab=t;save();history.replaceState(null,'','#'+t);document.querySelectorAll('.tabs button').forEach(b=>{b.classList.toggle('on',b.dataset.tab===t);b.setAttribute('aria-selected',b.dataset.tab===t)});$('#analytics').hidden=t!=='analytics';$('#locationsView').hidden=t!=='locations';$('#opsView').hidden=t!=='ops';$('#analyticsFilters').style.visibility=t==='analytics'?'visible':'hidden';$('#live').style.visibility=t==='analytics'?'visible':'hidden';if(t==='locations')loadLocations();else if(t==='ops')loadOps();else load()}
+function showTab(t){state.tab=t;save();history.replaceState(null,'','#'+t);document.querySelectorAll('.tabs button').forEach(b=>{b.classList.toggle('on',b.dataset.tab===t);b.setAttribute('aria-selected',b.dataset.tab===t)});$('#analytics').hidden=t!=='analytics';$('#locationsView').hidden=t!=='locations';$('#opsView').hidden=t!=='ops';$('#auditView').hidden=t!=='audit';$('#analyticsFilters').style.visibility=t==='analytics'?'visible':'hidden';$('#live').style.visibility=t==='analytics'?'visible':'hidden';if(t==='locations')loadLocations();else if(t==='ops')loadOps();else if(t==='audit')loadAudit();else load()}
 document.querySelectorAll('.tabs button').forEach(b=>b.onclick=()=>showTab(b.dataset.tab));
 $('#locFilter').onchange=e=>{state.loc=e.target.value;save();load()};
 const toast=t=>{const e=$('#toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2200)};
@@ -340,7 +363,7 @@ api('/api/locations').then(d=>{L=d;fillLocFilter()}).catch(()=>{});
 /* ---------- Restaurants, menus and orders that need attention ---------- */
 const when=t=>t?new Date(t).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'—';
 let OPS=null;
-async function loadOps(){try{const [a,r]=await Promise.all([api('/api/attention'),api('/api/restaurants')]);OPS={...a,restaurants:r.restaurants};$('#opsErr').classList.remove('show');renderOps()}catch(e){$('#opsErr').classList.add('show');$('#opsErr').textContent='Could not load: '+e.message}}
+async function loadOps(){try{const [a,r,c,l]=await Promise.all([api('/api/attention'),api('/api/restaurants'),api('/api/candidates'),L.locations.length?Promise.resolve(L):api('/api/locations')]);if(!L.locations.length)L=l;OPS={...a,restaurants:r.restaurants,candidates:c.candidates};renderDiscover();$('#opsErr').classList.remove('show');renderOps()}catch(e){$('#opsErr').classList.add('show');$('#opsErr').textContent='Could not load: '+e.message}}
 function renderOps(){const i=OPS.integrations;
  const n=OPS.orders.filter(o=>o.status==='review').length;const c=$('#attnCount');c.hidden=!n;c.textContent=n;
  $('#integ').innerHTML='<h2>Integrations <span class="tag mode-'+i.mode+'">'+(i.mode==='live'?'LIVE':'TEST MODE')+'</span></h2><p class="hint">'+(i.mode==='live'?'Real webhooks and real card payments.':'Mock workflows and Stripe test payments. Set INTEGRATIONS_MODE=live on Vercel once the real workflows are connected.')+'</p>'+
@@ -361,8 +384,43 @@ async function orderAction(code,act,btn){let body={};
  if(act==='retry'&&!confirm('Send '+code+' to the ordering workflow again? Only do this if you checked that the restaurant did NOT receive it.'))return;
  btn.disabled=true;try{const r=await api('/api/orders/'+code+'/'+act,'POST',body);toast(act+': '+(r.status||(r.accepted?'sent':r.review?'flagged for review':'done')))}catch(e){toast(e.message)}loadOps()}
 $('#addRest').onclick=async()=>{const name=prompt('Restaurant name:');if(!name)return;const ordering_url=prompt('The restaurant’s own online ordering URL (https://…):')||'';const address=prompt('Address (optional):')||'';try{const r=await api('/api/restaurants','POST',{name,ordering_url,address});toast(r.refresh?(r.refresh.ok?'Added and menu published':'Added; menu refresh failed: '+(r.refresh.error||'')):'Added');loadOps()}catch(e){toast(e.message)}};
-if(['#analytics','#locations','#ops'].includes(location.hash))state.tab=location.hash.slice(1);
-showTab(state.tab||'analytics');setInterval(()=>{if(state.tab==='analytics')load();else if(state.tab==='ops'&&!document.activeElement?.closest('#restList'))loadOps()},10000);
+
+/* ---------- Discovery ---------- */
+let discBusy=false;
+const km=m=>m<1000?m+' m':(m/1000).toFixed(1)+' km';
+function renderDiscover(){const sel=$('#discLoc'),cur=sel.value;sel.innerHTML=L.locations.map(l=>'<option value="'+l.id+'">'+esc(l.name)+(l.address?'':' (add an address)')+'</option>').join('');if(cur)sel.value=cur;
+ const loc=+sel.value,list=OPS.candidates.filter(c=>c.location_id===loc);
+ const st={found:'<span class="tag st-confirmed">online ordering</span>',added:'<span class="tag st-paid">added</span>',no_ordering:'<span class="tag">no online ordering</span>',marketplace_only:'<span class="tag st-canceled">marketplace only</span>',unreachable:'<span class="tag">website down</span>',dismissed:'<span class="tag st-canceled">dismissed</span>'};
+ $('#candidates').innerHTML=list.length?'<table><thead><tr><th class="num">Distance</th><th>Restaurant</th><th>Website</th><th>Online ordering link</th><th>Status</th><th></th></tr></thead><tbody>'+list.map(c=>'<tr class="ops-row"><td class="num">'+km(c.distance_m)+'</td><td><b>'+esc(c.name)+'</b><div class="muted" style="font-size:11px">'+esc([c.cuisine,c.address].filter(Boolean).join(' · '))+'</div></td><td class="url"><a href="'+esc(c.website)+'" target="_blank" rel="noopener noreferrer">'+esc(c.website)+'</a></td><td class="url">'+(c.ordering_url?'<a href="'+esc(c.ordering_url)+'" target="_blank" rel="noopener noreferrer">'+esc(c.ordering_url)+'</a><div class="muted">'+esc(c.ordering_platform||'')+'</div>':'<span class="muted">'+esc(c.note||'—')+'</span>')+'</td><td>'+(st[c.status]||esc(c.status))+'</td><td><div class="rowbtns" style="margin:0">'+(c.status==='found'?'<button class="btn small" data-add="'+c.id+'">Add &amp; pull menu</button>':'')+(['found','no_ordering','unreachable','marketplace_only'].includes(c.status)?'<button class="btn small ghost" data-dismiss="'+c.id+'">Dismiss</button>':'')+'</div></td></tr>').join('')+'</tbody></table>':'<div class="empty">No search yet for this location. Click Find restaurants.</div>';
+ $('#candidates').querySelectorAll('[data-add]').forEach(b=>b.onclick=async()=>{b.disabled=true;b.textContent='Adding…';try{const r=await api('/api/candidates/'+b.dataset.add+'/add','POST',{});toast(r.name+' added · menu '+r.menu)}catch(e){toast(e.message)}loadOps()});
+ $('#candidates').querySelectorAll('[data-dismiss]').forEach(b=>b.onclick=async()=>{await api('/api/candidates/'+b.dataset.dismiss+'/dismiss','POST',{}).catch(e=>toast(e.message));loadOps()})}
+$('#discLoc').onchange=()=>renderDiscover();
+$('#discGo').onclick=async()=>{const b=$('#discGo');discBusy=true;b.disabled=true;b.textContent='Searching… (up to a minute)';try{const r=await api('/api/discover','POST',{location_id:+$('#discLoc').value,radius_m:+$('#discRadius').value,auto_add:+$('#discAuto').value});toast(r.found+' nearby · '+r.with_ordering+' with online ordering · '+r.added+' added')}catch(e){toast(e.message)}discBusy=false;b.disabled=false;b.textContent='Find restaurants';loadOps()};
+
+/* ---------- Agent audit ---------- */
+let openRun=null;
+const tm=t=>t?new Date(t).toLocaleTimeString([],{hour:'numeric',minute:'2-digit',second:'2-digit'}):'—';
+const kindLabel={order:'Restaurant order',menu:'Menu pull',discovery:'Restaurant search'};
+async function loadAudit(){try{const [runs,links]=await Promise.all([api('/api/audit'),api('/api/audit/links')]);$('#auditErr').classList.remove('show');
+ $('#runs').innerHTML=runs.length?'<table><thead><tr><th>Started</th><th>Type</th><th>Reference</th><th>Restaurant / location</th><th>Status</th><th class="num">Steps</th><th class="num">Links</th><th>Check vs touch screen</th></tr></thead><tbody>'+runs.map(r=>{const c=r.check_result||{};const chk=r.run_kind!=='order'?(c.error?'<span class="bad">'+esc(c.error)+'</span>':c.found!=null?esc(c.found+' found · '+c.with_ordering+' ordering · '+c.added+' added'):'—'):c.ok===true?'<span class="ok">✓ matches</span>'+(c.warnings?.length?' <span class="warn">· '+c.warnings.length+' warning'+(c.warnings.length>1?'s':'')+'</span>':''):c.ok===false?'<span class="bad">✗ '+esc((c.problems||[]).join('; '))+'</span>':'<span class="muted">waiting</span>';return '<tr class="pick" data-run="'+esc(r.run_kind+'/'+r.run_ref+'/'+r.attempt)+'"><td>'+when(r.started_at)+'</td><td>'+kindLabel[r.run_kind]+'</td><td><code>'+esc(r.run_ref)+'</code>'+(r.attempt>1?' #'+r.attempt:'')+'</td><td>'+esc(r.restaurant_name||'—')+'</td><td><span class="tag st-'+esc(r.order_status||r.status)+'">'+esc(r.status)+'</span></td><td class="num">'+r.steps+'</td><td class="num">'+r.links+'</td><td>'+chk+(r.fingerprint?'<div class="muted" style="font-size:11px">path '+esc(r.fingerprint)+'</div>':'')+'</td></tr>'}).join('')+'</tbody></table>':'<div class="empty">No agent runs yet.</div>';
+ $('#runs').querySelectorAll('[data-run]').forEach(tr=>tr.onclick=()=>showRun(tr.dataset.run));
+ $('#links').innerHTML=links.length?'<table><thead><tr><th>Time</th><th>Run</th><th>By</th><th>Action</th><th>Link</th><th>Result</th><th>On site?</th></tr></thead><tbody>'+links.map(l=>'<tr><td>'+when(l.step_ts||l.received_at)+'</td><td>'+kindLabel[l.run_kind]+'<div class="muted" style="font-size:11px">'+esc(l.run_ref)+'</div></td><td>'+esc(l.source)+'</td><td>'+esc(l.action)+'</td><td class="url">'+esc(l.url)+'</td><td>'+(l.result==='error'?'<span class="bad">error</span>':'ok')+'</td><td>'+(l.on_site===null?'<span class="muted">—</span>':l.on_site?'<span class="ok">✓</span>':'<span class="bad">✗ off site</span>')+'</td></tr>').join('')+'</tbody></table>':'<div class="empty">No links pulled yet.</div>';
+}catch(e){$('#auditErr').classList.add('show');$('#auditErr').textContent='Could not load: '+e.message}}
+async function showRun(key){openRun=key;const d=await api('/api/audit/'+key).catch(e=>({error:e.message}));const el=$('#runDetail');el.hidden=false;
+ if(d.error){el.innerHTML='<p class="bad">'+esc(d.error)+'</p>';return}
+ const r=d.run,c=d.check;
+ const matchedBy={};(c?.rows||[]).forEach((row,i)=>row.agent_steps.forEach(s=>matchedBy[s]=row.status==='match'?'<span class="ok">line '+(i+1)+' ✓</span>':'<span class="bad">line '+(i+1)+' ✗</span>'));
+ let h='<div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0">'+kindLabel[r.run_kind]+' · <code>'+esc(r.run_ref)+'</code>'+(r.attempt>1?' attempt '+r.attempt:'')+'</h2><button class="btn small ghost" id="closeRun">Close</button></div><p class="hint">Started '+when(r.started_at)+(r.allowed_host?' · ordering site <code>'+esc(r.allowed_host)+'</code>':'')+(r.fingerprint?' · path fingerprint <code>'+esc(r.fingerprint)+'</code>':'')+'</p>';
+ if(d.order){
+  h+='<h3>Customer on the touch screen vs agent</h3>'+(c.ok?'<p class="ok">✓ The agent built exactly the customer\'s cart and submitted the order.</p>':'<p class="bad">✗ '+esc(c.problems.join('; '))+'</p>')+(c.warnings.length?'<p class="warn">⚠ '+esc(c.warnings.join(' · '))+'</p>':'')+(c.consistent_with_previous===false?'<p class="warn">⚠ Same cart took a different path before.</p>':'');
+  h+='<table><thead><tr><th>#</th><th>Customer chose (kiosk)</th><th>Agent did (ordering site)</th><th>Result</th><th>Agent steps</th></tr></thead><tbody>'+c.rows.map((x,i)=>'<tr><td>'+(i+1)+'</td><td>'+esc(x.customer)+'</td><td>'+esc(x.agent)+'</td><td>'+(x.status==='match'?'<span class="ok">✓ match</span>':'<span class="bad">✗ '+esc(x.status)+'</span>')+'</td><td class="muted">'+x.agent_steps.join(', ')+'</td></tr>').join('')+'</tbody></table>';
+  h+=d.touch_vs_order?'<p class="'+(d.touch_vs_order.matches?'ok':'bad')+'" style="font-size:13px">'+(d.touch_vs_order.matches?'✓ The cart on the kiosk screen at checkout equals the order sent to the agent.':'✗ The cart on the kiosk screen at checkout differs from the order record.')+'</p>':'<p class="muted" style="font-size:13px">No kiosk checkout snapshot for this order (placed before snapshots were recorded, or from a phone link).</p>';
+  h+='<div class="cols3"><div><h3>Touch screen timeline</h3>'+(d.touch.length?'<table><tbody>'+d.touch.map(e=>'<tr><td class="muted">'+tm(e.ts)+'</td><td>'+esc(e.kind)+'</td><td>'+esc(e.kind==='tap'?e.target:e.kind==='view'?e.view:(e.data?.cart?e.data.cart.map(x=>x.qty+'× '+x.item+(x.options&&x.options!=='Standard'?' ('+x.options+')':'')).join(', '):e.target||''))+'</td></tr>').join('')+'</tbody></table>':'<div class="empty">No touch events for this session.</div>')+'</div><div><h3>Board log</h3><table><tbody>'+d.log.map(l=>'<tr><td class="muted">'+tm(l.ts)+'</td><td>'+esc(l.kind)+'</td></tr>').join('')+'</tbody></table></div></div>';
+ }
+ h+='<h3>Every step</h3><table><thead><tr><th class="num">#</th><th>Time</th><th>By</th><th>Action</th><th>Link</th><th>What</th><th>Option / qty</th><th>Result</th>'+(d.order?'<th>Cart line</th>':'')+'</tr></thead><tbody>'+d.steps.map(s=>'<tr><td class="num">'+s.seq+'</td><td class="muted">'+tm(s.step_ts||s.received_at)+'</td><td>'+esc(s.source)+'</td><td>'+esc(s.action)+'</td><td class="url">'+(s.url?esc(s.url)+(s.on_site===false?' <span class="bad">off site</span>':''):'')+'</td><td>'+esc(s.item_name||s.target||'')+(s.detail?'<div class="muted" style="font-size:11px">'+esc(JSON.stringify(s.detail)).slice(0,160)+'</div>':'')+'</td><td>'+esc([s.modifier?s.modifier.group+': '+s.modifier.option:'',s.quantity!=null?'qty '+s.quantity:''].filter(Boolean).join(' · '))+'</td><td>'+(s.result==='error'?'<span class="bad">error</span>':esc(s.result||''))+(s.screenshot_url?' <a href="'+esc(s.screenshot_url)+'" target="_blank" rel="noopener">screenshot</a>':'')+'</td>'+(d.order?'<td>'+(matchedBy[s.seq]||'')+'</td>':'')+'</tr>').join('')+'</tbody></table>';
+ el.innerHTML=h;$('#closeRun').onclick=()=>{openRun=null;el.hidden=true};el.scrollIntoView({behavior:'smooth',block:'start'})}
+if(['#analytics','#locations','#ops','#audit'].includes(location.hash))state.tab=location.hash.slice(1);
+showTab(state.tab||'analytics');setInterval(()=>{if(state.tab==='analytics')load();else if(state.tab==='ops'&&!document.activeElement?.closest('#restList,#candidates,.rowbtns')&&!discBusy)loadOps();else if(state.tab==='audit'&&!openRun)loadAudit()},10000);
 </script>
 </body>
 </html>

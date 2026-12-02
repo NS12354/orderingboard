@@ -290,6 +290,93 @@ Responses from the board:
 
 ---
 
+## 4. Agent steps (audit trail)
+
+Both workflows must report **every link they open and every step they take**. The dashboard's **Agent audit** tab shows them.
+
+For an order, the board rebuilds a cart from the agent's own steps and compares it line by line with what the customer chose on the touch screen. A confirmed order is only charged when they match exactly and a `submit_order` step was reported. Otherwise the order goes to review, even if the restaurant confirmed it.
+
+### Sending steps
+
+Send steps to the run's `callback_url`, signed as usual. There are two ways, and you can mix them:
+
+- **Stream them while working:**
+  ```json
+  {"type":"agent.steps","kiosk_order_id":"LD-3F9A1C","attempt":1,"steps":[…]}
+  ```
+  For a menu run, use `request_id` and `restaurant_id` instead of `kiosk_order_id` and `attempt`.
+- **Attach them to the final message:** add `"steps":[…]` to `order.result`, to `menu.result`, or to the synchronous menu response.
+
+Each delivery can carry up to 500 steps. A re-delivered step, with the same run, attempt and `seq`, is stored once and otherwise ignored.
+
+### Step object
+
+```json
+{
+  "seq": 4,
+  "ts": "2026-12-03T01:40:12.512Z",
+  "action": "select_modifier",
+  "url": "https://order.restaurant.com/item/123",
+  "target": "option: Mild",
+  "item_id": "0:1",
+  "item_name": "Butter Chicken",
+  "modifier": { "group": "Spice level", "option": "Mild" },
+  "quantity": 2,
+  "result": "ok",
+  "screenshot_url": "https://…",
+  "detail": {}
+}
+```
+
+- **`seq`** is required. Use 1, 2, 3, … per attempt with no gaps; gaps are flagged.
+- **`action`** must be one of: `navigate`, `fetch`, `click`, `type`, `select_item`, `select_modifier`, `set_quantity`, `add_to_cart`, `remove_from_cart`, `view_cart`, `checkout`, `set_pickup_time`, `submit_payment`, `submit_order`, `read_confirmation`, `extract_menu`, `screenshot`, `wait`, `error`, `other`.
+- **Any step that opens a page must include its `url`.**
+
+### How the cart is rebuilt from the steps
+
+- `select_item` starts a line.
+- `select_modifier` and `set_quantity` change that line.
+- `add_to_cart` puts the line in the cart. Its quantity is the `set_quantity` value, or `quantity` on the `add_to_cart` step, or 1.
+- `remove_from_cart` takes the latest matching line out.
+
+Lines are matched to the customer's cart by `item_id`, falling back to the item name. They must have the same quantity and the same modifier set, using the group and option names from the placement request. A different option, a different quantity, a missing item or an extra item is a mismatch.
+
+### Warnings
+
+These are shown in the dashboard but don't block the charge:
+
+- a link outside the restaurant's ordering site (allow extra hosts, such as a payment provider, with `AGENT_ALLOWED_HOSTS=host1,host2`);
+- steps that reported an error;
+- an item selected but never added;
+- gaps in `seq`;
+- the **same cart taking a different path** than an earlier order at the same restaurant.
+
+The path fingerprint is a hash of the agent's decisions with URLs and times left out. Identical carts should always produce the same fingerprint.
+
+### What the kiosk records
+
+On the kiosk side, the board records a snapshot of the cart every time it changes (`cart_change`) and when the QR code is shown (`cart_final`). The audit also checks that the cart on screen at checkout equals the order sent to the agent.
+
+---
+
+## 5. Restaurant discovery
+
+Run it from the dashboard: **Restaurants & orders → Find nearby restaurants**. It works in five steps:
+
+1. **Geocode** the kiosk location's address with OpenStreetMap Nominatim. The coordinates are cached and cleared when the address changes.
+2. **Find the closest restaurants that list a website.** This uses OpenStreetMap through Overpass, with mirrors as fallback. If `GOOGLE_PLACES_API_KEY` is set, Google Places Nearby Search is used instead.
+3. **Open each website** and look for online ordering:
+   - on the restaurant's own site (an "Order online" style link or `/order` page);
+   - or through its direct-ordering provider: Toast, Square, Clover, ChowNow, Olo, Menufy, Owner, BentoBox, Popmenu, SpotOn and similar.
+
+   **Delivery marketplaces are never used.** A restaurant whose only ordering is on Uber Eats, DoorDash or Grubhub is marked "marketplace only".
+4. **Auto-add the closest matches**, by default the closest 5 with online ordering. Each one gets its menu pulled through the menu webhook straight away.
+5. **Show them on a kiosk.** Discovered restaurants are not shown on any kiosk until you tick them, with drop times, in Locations & devices.
+
+Only public `http(s)` hosts are fetched; private and local addresses are refused. Every URL fetched, including the map searches, is logged under Agent audit as a "Restaurant search" run.
+
+---
+
 ## Test mode hints (built-in mocks)
 
 Menu mock: these strings in the ordering URL change its behavior.
@@ -310,6 +397,9 @@ Ordering mock: these strings in the delivery instructions change its behavior.
 | `mock:timeout` | No result arrives. |
 | `mock:unclear` | Returns HTTP 500. |
 | `mock:overcharge` | The restaurant total is 50% higher than expected. |
+| `mock:drift` | The agent picks a different option than the customer did, so the order goes to review. |
+| `mock:nosteps` | The agent reports no steps, so the order goes to review. |
+| `mock:offsite` | The agent visits an off-site link, which shows as a warning. |
 
 Without these, the order is confirmed.
 

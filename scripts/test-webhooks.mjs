@@ -18,6 +18,8 @@ const mock = await import('../api/mock.js');
 const menus = await import('../api/_menus.js');
 const orders = await import('../api/_orders.js');
 const { priceCart } = await import('../api/_menu.js');
+const audit = await import('../api/_audit.js');
+const disc = await import('../api/_discover.js');
 
 let pass = 0, fail = 0;
 const ok = (cond, name, extra = '') => { cond ? pass++ : fail++; console.log(`${cond ? 'PASS' : 'FAIL'}  ${name}${extra ? '  ' + extra : ''}`); };
@@ -165,6 +167,42 @@ try {
   captureFails = true; code = await newOrder(); await stripeEvent(code); o = await order(code); captureFails = false;
   ok(o.status === 'review' && /capturing the payment failed/.test(o.review_reason || ''), 'capture failure after confirmation -> review');
 
+  // ---- agent audit: steps vs the customer's touch-screen cart ----
+  const run = async c => (await sql`SELECT * FROM agent_runs WHERE run_kind = 'order' AND run_ref = ${c} ORDER BY attempt DESC LIMIT 1`)[0];
+  const steps = async c => sql`SELECT * FROM agent_steps WHERE run_kind = 'order' AND run_ref = ${c} ORDER BY source, seq`;
+  let hr = await run(happy), hs = await steps(happy);
+  ok(hr.check_result?.ok === true && hr.status === 'confirmed', 'happy path: agent steps rebuild the customer cart', JSON.stringify(hr.check_result?.rows?.map(r => r.status)));
+  ok(hs.some(x => x.source === 'board' && x.action === 'request_order') && hs.filter(x => x.source === 'agent').length >= 10, 'board request + streamed agent steps stored', `${hs.length} steps`);
+  ok(hs.filter(x => x.url).length >= 4, 'links pulled recorded', hs.filter(x => x.url).map(x => x.url).slice(0, 2).join(' '));
+  const raw = JSON.stringify({ type: 'agent.steps', kiosk_order_id: happy, attempt: 1, steps: [{ seq: 1, action: 'navigate', url: 'https://x.test/' }] });
+  r = await callback.POST(new Request('http://local.test/api/callback?kind=ordering', { method: 'POST', body: raw, headers: { 'x-lobby-signature': sign(raw, 'ordering_selftest') } }));
+  ok((await r.json()).recorded === 0 && (await steps(happy)).length === hs.length, 're-delivered steps ignored (idempotent)');
+  const same = await newOrder(); await stripeEvent(same); const sr = await run(same);
+  ok(sr.check_result?.ok && sr.fingerprint === hr.fingerprint && sr.check_result.consistent_with_previous === true, 'same cart -> same path fingerprint', sr.fingerprint);
+  code = await newOrder('mock:drift'); await stripeEvent(code); o = await order(code); let dr = await run(code);
+  ok(o.status === 'review' && !o.captured_at && /options differ/.test(o.review_reason), 'agent picked a different option -> review, not charged', o.review_reason);
+  ok(dr.check_result.rows[0].customer !== dr.check_result.rows[0].agent, 'mismatch shown side by side', `${dr.check_result.rows[0].customer}  vs  ${dr.check_result.rows[0].agent}`);
+  await orders.adminRelease(code);
+  code = await newOrder('mock:nosteps'); await stripeEvent(code); o = await order(code);
+  ok(o.status === 'review' && /no steps/.test(o.review_reason), 'no steps reported -> review', o.review_reason);
+  await orders.adminRelease(code);
+  code = await newOrder('mock:offsite'); await stripeEvent(code); o = await order(code); dr = await run(code);
+  ok(o.status === 'confirmed' && (await steps(code)).some(x => x.host === 'ads.tracker.test') && dr.check_result.warnings.some(w => /ads\.tracker\.test/.test(w)) && dr.check_result.consistent_with_previous === false, 'off-site link + changed path flagged as warnings', dr.check_result.warnings.join('; '));
+  const recon = audit.reconcile({ items: [{ item_id: 'a', item: 'A', qty: 1, modifiers: [] }] },
+    [{ seq: 1, action: 'select_item', item_id: 'a', item_name: 'A' }, { seq: 2, action: 'add_to_cart' }, { seq: 3, action: 'select_item', item_id: 'b', item_name: 'B' },
+     { seq: 4, action: 'add_to_cart' }, { seq: 5, action: 'remove_from_cart', item_id: 'b' }, { seq: 6, action: 'submit_order' }], null);
+  ok(recon.ok, 'agent removing an extra item before submitting still matches');
+  const recon2 = audit.reconcile({ items: [{ item_id: 'a', item: 'A', qty: 2, modifiers: [] }] }, [{ seq: 1, action: 'select_item', item_id: 'a' }, { seq: 2, action: 'add_to_cart', quantity: 1 }, { seq: 3, action: 'submit_order' }], null);
+  ok(!recon2.ok && recon2.rows[0].status === 'quantity differs', 'quantity mismatch detected');
+  const ms = await sql`SELECT count(*)::int AS n FROM agent_steps s JOIN agent_runs r USING (run_kind, run_ref, attempt) WHERE r.run_kind = 'menu' AND r.restaurant = 900 AND s.url IS NOT NULL`;
+  ok(ms[0].n >= 4, 'menu pulls record every link', `${ms[0].n} links`);
+
+  // ---- discovery: own-site ordering only ----
+  const noop = async () => {};
+  ok((await disc.findOrdering({ name: 'T', website: 'https://www.toasttab.com/some-place' }, noop)).platform === 'Toast', 'direct-ordering provider recognised (Toast)');
+  ok((await disc.findOrdering({ name: 'U', website: 'https://www.ubereats.com/store/x' }, noop)).status === 'marketplace_only', 'marketplace website rejected');
+  ok((await disc.findOrdering({ name: 'L', website: 'http://127.0.0.1:4100/' }, noop)).status === 'unreachable', 'private addresses never fetched');
+
   // ---- payload sanity ----
   const [log] = await sql`SELECT count(*)::int AS n FROM order_log WHERE order_code = ${happy}`;
   ok(log.n >= 5, 'order log written');
@@ -177,6 +215,8 @@ try {
   await sql`DELETE FROM courier_batches b WHERE EXISTS (SELECT 1 FROM orders o WHERE o.batch_id = b.id AND o.device_id = 'selftest')
             AND NOT EXISTS (SELECT 1 FROM orders o WHERE o.batch_id = b.id AND o.device_id <> 'selftest')`;
   await sql`DELETE FROM orders WHERE device_id = 'selftest'`;
+  await sql`DELETE FROM agent_steps WHERE run_ref = ANY(${codes}) OR run_ref IN (SELECT run_ref FROM agent_runs WHERE run_kind = 'menu' AND restaurant = 900)`;
+  await sql`DELETE FROM agent_runs WHERE run_ref = ANY(${codes}) OR (run_kind = 'menu' AND restaurant = 900)`;
   await sql`DELETE FROM restaurants WHERE idx = 900`;
   console.log(`\n${pass} passed, ${fail} failed (cleaned up ${codes.length} selftest orders)`);
   process.exit(fail ? 1 : 0);

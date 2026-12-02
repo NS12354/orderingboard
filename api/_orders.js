@@ -11,6 +11,7 @@ import { sql } from './_db.js';
 import { orderingWebhook, SITE } from './_mode.js';
 import { sign } from './_sign.js';
 import { stripe } from './_stripe.js';
+import { startRun, finishRun, recordSteps, cleanSteps, cartSignature, checkOrderRun } from './_audit.js';
 
 export const PLACEMENT_TIMEOUT_MIN = Number(process.env.PLACEMENT_TIMEOUT_MIN) || 10;
 export const PICKUP_LEAD_MIN = Number(process.env.PICKUP_LEAD_MIN) || 25;
@@ -99,7 +100,9 @@ export async function placeOrder(code, { retry = false } = {}) {
     sql`SELECT address, ordering_url FROM restaurants WHERE idx = ${o.restaurant}`,
     sql`SELECT timezone FROM locations WHERE id = ${o.location_id}`,
   ]);
+  if (hook.live && !r?.ordering_url) return { review: await toReview(code, 'Restaurant has no ordering URL. Add it under Restaurants & menus.', ['placing']) };
   const body = JSON.stringify(placementPayload(o, r, loc, o.placement_attempts, hook.live));
+  await startRun({ kind: 'order', ref: code, attempt: o.placement_attempts, restaurant: o.restaurant, orderingUrl: r?.ordering_url, cartSig: cartSignature(o.items) });
   await log(code, 'placement_sent', { attempt: o.placement_attempts, retry });
   let res, data;
   try {
@@ -130,6 +133,12 @@ export async function onPlacementResult(p) {
   const [o] = await sql`SELECT * FROM orders WHERE order_code = ${code}`;
   if (!o) return [404, { error: 'unknown kiosk_order_id' }];
   await log(code, 'placement_result', { status: p.status, placement_id: p.placement_id, confirmation: p.restaurant_confirmation, failure: p.failure });
+  const attempt = Number.isInteger(p.attempt) && p.attempt >= 1 ? p.attempt : o.placement_attempts || 1;
+  if (p.steps != null) {
+    const c = cleanSteps(p.steps);
+    if (c.error) return [400, { error: c.error }];
+    await recordSteps('order', code, attempt, c.steps);
+  }
   if (o.placement_id && p.placement_id && o.placement_id !== String(p.placement_id))
     return [409, { error: 'placement_id does not match this order' }];
 
@@ -147,8 +156,18 @@ export async function onPlacementResult(p) {
       await toReview(code, `Restaurant charged $${c.total_charged.toFixed(2)}, expected about $${expected.toFixed(2)}`, ['placing', 'review']);
       return [200, { status: 'review' }];
     }
-    const confirmation = { ...c, confirmation_number: number, placement_id: p.placement_id || o.placement_id || null, verified_at: new Date().toISOString() };
-    return [200, await confirmAndCapture(code, confirmation, ['placing', 'review'])];
+    // Determinism check: the agent's own steps must rebuild exactly the cart the customer chose on the kiosk.
+    const check = await checkOrderRun(code, attempt);
+    if (!check.ok) {
+      await sql`UPDATE orders SET restaurant_confirmation = ${JSON.stringify(c)}::jsonb WHERE order_code = ${code}`;
+      await toReview(code, 'Agent check failed: ' + check.problems.join('; '), ['placing', 'review']);
+      await finishRun('order', code, attempt, 'review');
+      return [200, { status: 'review', check: check.problems }];
+    }
+    const confirmation = { ...c, confirmation_number: number, placement_id: p.placement_id || o.placement_id || null, verified_at: new Date().toISOString(), agent_fingerprint: check.fingerprint };
+    const out = await confirmAndCapture(code, confirmation, ['placing', 'review']);
+    if (!out.duplicate) await finishRun('order', code, attempt, out.status);
+    return [200, out];
   }
 
   if (p.status === 'failed') {
@@ -156,6 +175,7 @@ export async function onPlacementResult(p) {
     const [moved] = await sql`UPDATE orders SET status = 'releasing', placement_status = 'failed', placement_error = ${reason}
                               WHERE order_code = ${code} AND status IN ('placing', 'review') RETURNING order_code`;
     if (!moved) return [200, { duplicate: true, status: o.status }];
+    await finishRun('order', code, attempt, 'failed');
     return [200, await release(code, reason)];
   }
 

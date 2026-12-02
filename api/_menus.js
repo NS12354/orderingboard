@@ -5,6 +5,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { sql } from './_db.js';
 import { menuWebhook, SITE } from './_mode.js';
 import { sign } from './_sign.js';
+import { startRun, finishRun, recordSteps, cleanSteps } from './_audit.js';
 
 const KINDS = new Set(['entree', 'side', 'drink', 'dessert', 'other']);
 const REFRESH_TIMEOUT_MIN = 15;
@@ -118,15 +119,18 @@ export async function publishMenu(idx, requestId, data) {
   if (v.errors) {
     const msg = 'Menu rejected: ' + v.errors.join('; ');
     await sql`UPDATE restaurants SET refresh_status = 'error', refresh_error = ${msg.slice(0, 2000)}, updated_at = now() WHERE idx = ${idx}`;
+    if (requestId) await finishRun('menu', requestId, 1, 'rejected');
     return { ok: false, error: msg };
   }
+  if (requestId) await finishRun('menu', requestId, 1, 'published');
   await sql`UPDATE restaurants SET menu = ${JSON.stringify(v.menu)}::jsonb, menu_version = ${v.version}, menu_published_at = now(),
             refresh_status = 'ok', refresh_error = NULL, updated_at = now() WHERE idx = ${idx}`;
   return { ok: true, version: v.version, items: v.items };
 }
 
-async function fail(idx, msg) {
+async function fail(idx, msg, requestId) {
   await sql`UPDATE restaurants SET refresh_status = 'error', refresh_error = ${String(msg).slice(0, 2000)}, updated_at = now() WHERE idx = ${idx}`;
+  if (requestId) await finishRun('menu', requestId, 1, 'error');
   return { ok: false, error: msg };
 }
 
@@ -145,6 +149,7 @@ export async function requestMenuRefresh(idx) {
 
   const requestId = randomUUID();
   await sql`UPDATE restaurants SET refresh_status = 'refreshing', refresh_request_id = ${requestId}, refresh_requested_at = now(), updated_at = now() WHERE idx = ${idx}`;
+  await startRun({ kind: 'menu', ref: requestId, restaurant: idx, orderingUrl: row.ordering_url });
   const body = JSON.stringify({
     type: 'menu.create', version: 1, request_id: requestId, test_mode: !hook.live,
     restaurant: { id: idx, name: row.name, address: row.address },
@@ -160,11 +165,12 @@ export async function requestMenuRefresh(idx) {
     });
     data = await res.json().catch(() => null);
   } catch (e) {
-    return fail(idx, `Menu webhook did not respond (${e.name === 'TimeoutError' ? 'timed out' : e.message}). Previous menu kept.`);
+    return fail(idx, `Menu webhook did not respond (${e.name === 'TimeoutError' ? 'timed out' : e.message}). Previous menu kept.`, requestId);
   }
+  if (data?.steps != null) await saveMenuSteps(requestId, data.steps);
   if (res.status === 202 || data?.status === 'accepted') return { ok: true, pending: true, request_id: requestId };
-  if (!res.ok) return fail(idx, `Menu webhook returned HTTP ${res.status}${data?.error ? ': ' + String(data.error).slice(0, 300) : ''}. Previous menu kept.`);
-  if (data?.status === 'error') return fail(idx, `Menu workflow error: ${String(data.error || 'unknown').slice(0, 300)}. Previous menu kept.`);
+  if (!res.ok) return fail(idx, `Menu webhook returned HTTP ${res.status}${data?.error ? ': ' + String(data.error).slice(0, 300) : ''}. Previous menu kept.`, requestId);
+  if (data?.status === 'error') return fail(idx, `Menu workflow error: ${String(data.error || 'unknown').slice(0, 300)}. Previous menu kept.`, requestId);
   return publishMenu(idx, requestId, data?.menu);
 }
 
@@ -173,4 +179,13 @@ export async function sweepMenuRefreshes() {
   await sql`UPDATE restaurants SET refresh_status = 'error',
               refresh_error = ${`No menu received within ${REFRESH_TIMEOUT_MIN} minutes. Previous menu kept.`}, updated_at = now()
             WHERE refresh_status = 'refreshing' AND refresh_requested_at < now() - make_interval(mins => ${REFRESH_TIMEOUT_MIN})`;
+}
+
+// Steps reported by the menu agent (in a sync response, an agent.steps callback, or the menu.result callback).
+export async function saveMenuSteps(requestId, steps) {
+  const c = cleanSteps(steps);
+  if (c.error) return { error: c.error };
+  const [run] = await sql`SELECT 1 FROM agent_runs WHERE run_kind = 'menu' AND run_ref = ${requestId}`;
+  if (!run) return { error: 'Unknown request_id' };
+  return { recorded: await recordSteps('menu', requestId, 1, c.steps) };
 }
