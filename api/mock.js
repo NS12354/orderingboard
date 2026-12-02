@@ -77,6 +77,11 @@ export async function POST(request) {
   if (which === 'menu') {
     const url = String(p.ordering_url || '');
     if (url.includes('mock-fail')) return json({ status: 'error', error: 'Mock: ordering site unreachable' }, 500);
+    // The mock can't read real websites. It returns the built-in menus (restaurants 0–2) and a sample menu only
+    // for test URLs (example.com / "mock-"); for a real restaurant it fails instead of publishing a fake menu.
+    const testUrl = /^https:\/\/([a-z0-9-]+\.)*example\.com\//i.test(url) || url.includes('mock-');
+    if (!staticMenu(p.restaurant?.id) && !testUrl)
+      return json({ status: 'error', error: 'Test mode can’t read real ordering sites. Connect the menu workflow (MENU_WEBHOOK_URL with INTEGRATIONS_MODE=live) to pull this restaurant’s real menu' });
     let menu = staticMenu(p.restaurant?.id) || sampleMenu(p.restaurant?.name || 'Mock restaurant');
     const t = Date.now(), at = i => new Date(t + i * 900).toISOString();
     const base = url.replace(/\/$/, '');

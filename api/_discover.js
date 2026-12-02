@@ -19,7 +19,7 @@ const PLATFORMS = [
   ['toasttab.com', 'Toast'], ['squareup.com', 'Square'], ['square.site', 'Square'], ['clover.com', 'Clover'], ['chownow.com', 'ChowNow'],
   ['olo.com', 'Olo'], ['menufy.com', 'Menufy'], ['owner.com', 'Owner'], ['getbento.com', 'BentoBox'], ['popmenu.com', 'Popmenu'],
   ['spoton.com', 'SpotOn'], ['hungerrush.com', 'HungerRush'], ['orderonline.toasttab.com', 'Toast'], ['revelup.com', 'Revel'],
-  ['mealage.com', 'Mealage'], ['gloriafood.com', 'GloriaFood'], ['fbgcdn.com', 'GloriaFood'], ['thanx.com', 'Thanx'], ['ordering.app', 'Ordering.app'],
+  ['orderexperience.net', 'Order Experience'], ['mealage.com', 'Mealage'], ['gloriafood.com', 'GloriaFood'], ['fbgcdn.com', 'GloriaFood'], ['thanx.com', 'Thanx'], ['ordering.app', 'Ordering.app'],
 ];
 const ORDER_TEXT = /\b(order (online|now|here|pickup|food|takeout|to go)|online order(ing)?|start (your|an) order|pick ?up order|order for pickup)\b/i;
 const ORDER_PATH = /\/(order|online-?order|ordering|pickup|takeout|menu\/order)(\/|$|\?|#)/i;
@@ -123,13 +123,16 @@ export async function findOrdering(c, audit) {
   if (fh && MARKETPLACE.test(fh)) return { status: 'marketplace_only', note: 'Website redirects to a delivery marketplace' };
   if (fh && platformOf(fh)) return { status: 'found', ordering_url: page.final, platform: platformOf(fh) };
   const links = [];
-  for (const m of page.text.matchAll(/<a\b[^>]*?href\s*=\s*["']([^"'#][^"']*)["'][^>]*>([\s\S]{0,300}?)<\/a>/gi)) {
-    let href; try { href = new URL(m[1].replace(/&amp;/g, '&'), page.final).href; } catch { continue; }
+  for (const m of page.text.matchAll(/<a\b([^>]*?)href\s*=\s*["']([^"'#][^"']*)["']([^>]*)>([\s\S]{0,300}?)<\/a>/gi)) {
+    let href; try { href = new URL(m[2].trim().replace(/&amp;/g, '&'), page.final).href; } catch { continue; }
     if (!/^https?:/.test(href)) continue;
-    const h = hostOf(href), text = m[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    // Button text is often only in aria-label / title (icon buttons).
+    const attrs = m[1] + ' ' + m[3], aria = (attrs.match(/(?:aria-label|title)\s*=\s*["']([^"']{1,200})["']/i) || [])[1] || '';
+    const h = hostOf(href), text = (m[4].replace(/<[^>]+>/g, ' ') + ' ' + aria).replace(/\s+/g, ' ').trim();
+    if (new URL(href).pathname === '/' && h === fh) continue; // the site's own home page is never the ordering link
     if (MARKETPLACE.test(h)) { links.push({ href, marketplace: true }); continue; }
     const plat = platformOf(h);
-    const score = (plat ? 3 : 0) + (ORDER_TEXT.test(text) ? 2 : 0) + (ORDER_PATH.test(new URL(href).pathname) ? 1 : 0) + (/order/i.test(text) ? 1 : 0);
+    const score = (plat ? 3 : 0) + (/pick-?up/i.test(text) ? 1 : 0) + (ORDER_TEXT.test(text) ? 2 : 0) + (ORDER_PATH.test(new URL(href).pathname) ? 1 : 0) + (/order/i.test(text) ? 1 : 0);
     if (score >= 2) links.push({ href, plat, score, text: text.slice(0, 60) });
   }
   const best = links.filter(l => !l.marketplace).sort((a, b) => b.score - a.score)[0];
