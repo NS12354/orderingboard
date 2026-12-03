@@ -35,6 +35,7 @@ export function validateMenu(data, existing = {}) {
   if (data.categories.length > 40) err('Too many categories (max 40)');
   const info = data.restaurant && typeof data.restaurant === 'object' ? data.restaurant : {};
   if (!isHttps(info.image_url)) err('restaurant.image_url must be an https URL');
+  if (!isHttps(info.logo_url)) err('restaurant.logo_url must be an https URL');
 
   const ids = new Set();
   const items = [], cats = [];
@@ -101,7 +102,10 @@ export function validateMenu(data, existing = {}) {
   const menu = {
     name: existing.name, type: info.cuisine || existing.type || 'Restaurant',
     img: existing.img && existing.img !== 'lobby' ? existing.img : 'lobby',
-    imgUrl: info.image_url || (dish && dish[4]) || null, // a photo of the featured dish
+    // Card image: a photo of the featured dish, else the restaurant's own image, else its logo.
+    imgUrl: (dish && dish[4]) || info.image_url || info.logo_url || null,
+    imgIsLogo: !(dish && dish[4]) && !info.image_url && !!info.logo_url,
+    logoUrl: info.logo_url || null,
     time: '', rating: '', ratings: '', // only verified, current information is shown on the kiosk
     address: existing.address || '', lat: existing.lat ?? null, lon: existing.lon ?? null, desc: info.description || existing.desc || '',
     categories: ['Featured items', 'All items', ...cats], items, featured, source: existing.source || '',

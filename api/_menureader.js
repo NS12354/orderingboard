@@ -85,7 +85,11 @@ function extractInPage() {
     const descEl = c.querySelector('[class*=desc]');
     const longest = textLeaves(c).map(e => e.textContent.replace(/\s+/g, ' ').trim()).filter(t => t !== name && !PRICE.test(t) && !BADGE.test(t) && t.length > 20).sort((a, b) => b.length - a.length)[0] || '';
     const desc = (descEl ? descEl.innerText : longest).trim();
-    const img = [...c.querySelectorAll('img')].map(i => i.currentSrc || i.src).find(s => /^https:\/\//.test(s) && !/generic|placeholder|default[-_.]|no[-_]?image|blank|spacer|logo/i.test(s)) || null;
+    const okImg = s => /^https:\/\//.test(s || '') && !/generic|placeholder|default[-_.]|no[-_]?image|blank|spacer|logo|icon/i.test(s);
+    let img = [...c.querySelectorAll('img')].map(i => i.currentSrc || i.src).find(okImg) || null;
+    if (!img) { // some sites (e.g. Square) set dish photos as CSS background images
+      for (const e of [c, ...c.querySelectorAll('*')]) { const m = getComputedStyle(e).backgroundImage.match(/url\(["']?(https:[^"')]+)/); if (m && okImg(m[1])) { img = m[1]; break; } }
+    }
     const soldOut = /sold out|unavailable|not available/i.test(c.innerText);
     const low = Number((priceText.match(/\d{1,3}(\.\d{1,2})?/) || ['0'])[0]); // a range ("$16.50 - $21.00") starts at its lowest price
     if (name) { c.setAttribute('data-lobby-card', String(n)); items.push({ card: n++, category, name, price: low, desc, img, soldOut }); }
@@ -106,8 +110,24 @@ function extractInPage() {
     const m = text.match(/\b\d{2,5}\s+(?:[A-Z0-9][\w.'-]*\s){0,5}(?:St|Street|Ave|Avenue|Way|Blvd|Boulevard|Rd|Road|Dr|Drive|Ln|Lane|Pl|Place|Ct|Court|Pkwy|Parkway|Ter|Terrace|Plaza|Sq|Square)\b\.?(?:\s*(?:#|Suite|Ste\.?|Unit)\s*\w+)?,?\s*[A-Z][A-Za-z .]+,?\s*[A-Z]{2},?\s*\d{5}\b/);
     if (m) address = m[0].replace(/\s+,/g, ',').trim();
   }
-  return { title: document.title, items, address };
+  // Runs inside the page: the restaurant's logo (and its own featured image) for when no dish photos exist.
+  function brandImagesInPage() {
+    const abs = u => { try { const x = new URL(u, location.href); return x.protocol === 'https:' ? x.href : null; } catch { return null; } };
+    const vis = e => e.getClientRects().length;
+    const PLATFORM = /lavu|menudrive|toast|square|olo\\b|chownow|paytronix|popmenu|bento|wix|clover|spoton|menufy|owner\\.com|powered|gloriafood|grubhub|doordash|ubereats|thanx|ordering/i; // the ordering provider's own logo is not the restaurant's
+  const logos = [...document.querySelectorAll('img')].filter(i => vis(i) && !PLATFORM.test(i.src + ' ' + i.alt) && /logo/i.test(i.className + ' ' + i.id + ' ' + i.alt + ' ' + i.src + ' ' + (i.closest('[class*=logo],[id*=logo]') ? 'logo' : '')))
+      .map(i => ({ src: abs(i.currentSrc || i.src), area: i.naturalWidth * i.naturalHeight, w: i.naturalWidth })).filter(x => x.src && x.w >= 40).sort((a, b) => b.area - a.area);
+    let logo = logos[0]?.src || null;
+    if (!logo) for (const sc of document.querySelectorAll('script[type="application/ld+json"]')) {
+      try { const d = JSON.parse(sc.textContent); const l = [d].flat().map(o => o.logo?.url || o.logo).find(x => typeof x === 'string'); if (l) { logo = abs(l); break; } } catch (e) {}
+    }
+    if (!logo) { const t = document.querySelector('link[rel~="apple-touch-icon"]'); if (t) logo = abs(t.href); }
+    const og = document.querySelector('meta[property="og:image"],meta[name="og:image"]')?.content;
+    return { logo, ogImage: og ? abs(og) : null };
+  }
+  return { title: document.title, items, address, ...brandImagesInPage() };
 }
+
 
 // Runs inside the page: reads the option groups of the open item dialog. Returns null if no dialog is open.
 function readDialogInPage(itemName, wholePage) {
@@ -270,6 +290,25 @@ async function websiteDescriptions(website, step) {
   return out;
 }
 
+// The restaurant's logo from its company website (plain HTML): logo <img>, structured data, or app icon.
+async function websiteLogo(website, step) {
+  try {
+    await politeWait(website);
+    const r = await fetch(website, { redirect: 'follow', signal: AbortSignal.timeout(12000), headers: { 'User-Agent': 'Mozilla/5.0 (menu reader)' } });
+    noteResponse(website, r.status, r.headers.get('retry-after'));
+    if (!r.ok) return null;
+    const html = await r.text(), base = r.url || website;
+    const abs = u => { try { const x = new URL(u.replace(/&amp;/g, '&'), base); return x.protocol === 'https:' ? x.href : null; } catch { return null; } };
+    const img = [...html.matchAll(/<img\b[^>]*>/gi)].map(m => m[0]).find(t => /logo/i.test(t) && !/lavu|menudrive|toast|square|olo\\b|chownow|paytronix|popmenu|bento|wix|clover|spoton|menufy|owner\\.com|powered|gloriafood|grubhub|doordash|ubereats|thanx|ordering/i.test(t));
+    const src = img && (img.match(/\s(?:data-src|src)\s*=\s*["']([^"']+)["']/i) || [])[1];
+    const ld = (html.match(/"logo"\s*:\s*(?:\{[^}]*"url"\s*:\s*)?"([^"]+)"/i) || [])[1];
+    const icon = (html.match(/<link[^>]+rel=["'][^"']*apple-touch-icon[^"']*["'][^>]*href=["']([^"']+)["']/i) || [])[1];
+    const logo = [src, ld, icon].map(u => u && abs(u)).find(Boolean) || null;
+    step({ action: 'fetch', url: website, target: 'Company website (logo)', result: logo ? 'ok' : 'error', detail: { logo } });
+    return logo;
+  } catch (e) { return null; }
+}
+
 // Which extracted items become kiosk items (catering, bulk, duplicates and unpriced items are dropped).
 function selectItems(items, skipped) {
   const seen = new Set(), keep = [];
@@ -348,7 +387,7 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
         for (let i = 0; i < 25; i++) { await page.evaluate(() => window.scrollBy(0, 1600)); await sleep(300); }
         const d2 = await page.evaluate(extractInPage);
         step({ action: 'extract_menu', url: page.url(), target: 'Items read from the linked ordering page', detail: { items: d2.items.length } });
-        if (d2.items.length > data.items.length) data = { ...d2, address: d2.address || data.address };
+        if (d2.items.length > data.items.length) data = { ...d2, address: d2.address || data.address, logo: d2.logo || data.logo, ogImage: d2.ogImage || data.ogImage };
       }
     }
     // Many ordering widgets (Popmenu, Toast, ...) load the menu inside an embedded frame.
@@ -382,6 +421,12 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
   }
 
   const site = await websiteDescriptions(website, step);
+  // When ordering runs on a provider's site, the company website has the restaurant's real logo.
+  const hostOf = u => { try { return new URL(u).hostname.replace(/^www\./, ''); } catch { return ''; } };
+  if (website && (!data.logo || hostOf(website) !== hostOf(orderingUrl))) data.logo = (await websiteLogo(website, step)) || data.logo;
+  // The same image on many items is a placeholder, not a food photo.
+  const counts = new Map(); keep.forEach(it => it.img && counts.set(it.img, (counts.get(it.img) || 0) + 1));
+  keep.forEach(it => { if (it.img && counts.get(it.img) >= Math.max(4, keep.length * 0.3)) it.img = null; });
   const categories = new Map(), ids = new Set();
   let enriched = 0, withOptions = 0;
   for (const it of keep) {
@@ -412,7 +457,7 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
   if (!noGroups && unread > 0) notes.push(`${unread} item(s) could not be opened to read options; they are offered without choices.`);
   const menu = {
     currency: 'USD',
-    restaurant: {},
+    restaurant: { logo_url: data.logo || undefined, image_url: data.ogImage && !/logo/i.test(data.ogImage) ? data.ogImage : undefined },
     categories: [...categories].slice(0, 40).map(([name, items]) => ({ name: name.slice(0, 60), items })),
   };
   // Quality gate: a real menu has a reasonable number of distinct, named, priced items.
