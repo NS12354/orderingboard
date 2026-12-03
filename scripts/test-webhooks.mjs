@@ -7,7 +7,8 @@ process.env.STRIPE_TEST_SECRET_KEY = 'sk_test_selftest';
 process.env.STRIPE_TEST_WEBHOOK_SECRET = 'whsec_selftest';
 process.env.ORDERING_WEBHOOK_SECRET = 'ordering_selftest';
 process.env.MENU_WEBHOOK_SECRET = 'menu_selftest';
-delete process.env.ORDERING_WEBHOOK_URL_TEST; delete process.env.MENU_WEBHOOK_URL_TEST;
+delete process.env.ORDERING_WEBHOOK_URL_TEST; delete process.env.MENU_WEBHOOK_URL_TEST; delete process.env.ORDERING_METHOD;
+delete process.env.MENU_WEBHOOK_URL; delete process.env.ORDERING_WEBHOOK_URL;
 
 const { sql } = await import('../api/_db.js');
 const { sign } = await import('../api/_sign.js');
@@ -219,6 +220,21 @@ try {
     const pd = await callNode(checkout, { cart: [[0, 52, 1, []]], delivery: 'pickup', device_id: 'selftest', location_id: DROPS_LOC, mode: 'phone', menu_version: 'static' });
     ok(pd.status === 400, 'pickup checkout refused at a drop-schedule location');
   } finally { await sql`DELETE FROM locations WHERE id = ${pl.id}`; }
+
+  // ---- manual ordering: staff place the order, card charged only after they confirm ----
+  process.env.ORDERING_METHOD = 'manual';
+  const { paymentsStatus } = await import('../api/_mode.js');
+  ok(paymentsStatus().enabled && paymentsStatus().ordering === 'manual', 'manual mode enables payments without an ordering webhook');
+  code = await newOrder(); r = await stripeEvent(code); o = await order(code);
+  ok(o.status === 'to_place' && !o.captured_at, 'paid order goes to "Orders to place", card only held');
+  await stripeEvent(code); o = await order(code);
+  ok(o.status === 'to_place' && o.placement_attempts === 1, 'duplicate Stripe event does not queue it twice');
+  let st = await (await import('../api/order-status.js')).default;
+  await orders.confirmAndCapture(code, { confirmation_number: 'A-1042', total_charged: 38.5, manual: true, placed_by: 'staff' }, ['review', 'to_place']); o = await order(code);
+  ok(o.status === 'confirmed' && o.captured_at && o.restaurant_confirmation.confirmation_number === 'A-1042', 'staff confirmation -> card charged, order confirmed');
+  code = await newOrder(); await stripeEvent(code); await orders.adminRelease(code, 'Restaurant closed'); o = await order(code);
+  ok(o.status === 'canceled' && o.released_at && !o.captured_at, 'staff "can\'t take it" -> hold released, not charged');
+  delete process.env.ORDERING_METHOD;
 
   // ---- payload sanity ----
   const [log] = await sql`SELECT count(*)::int AS n FROM order_log WHERE order_code = ${happy}`;

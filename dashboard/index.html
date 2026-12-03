@@ -95,6 +95,10 @@ select:focus,input:focus{outline:2px solid var(--series);outline-offset:1px}
 main[hidden]{display:none}
 .tag.st-confirmed,.tag.st-paid{background:color-mix(in srgb,var(--good) 18%,transparent);color:var(--good);border-color:transparent}.tag.st-pending,.tag.st-authorized,.tag.st-placing,.tag.st-capturing,.tag.st-releasing{color:var(--warn)}.tag.st-review{background:#fde8e8;color:#8a1c1c;border-color:#f5c2c2}.tag.st-canceled{text-decoration:line-through}
 .ops-row td{vertical-align:top}.ops-row input[type=text]{width:100%;min-width:180px}.mode-test{background:#fff4d6;color:#7a5200;border-color:#f0d58a}.mode-live{background:#e3f6e8;color:#14612b;border-color:#a9dcb7}[hidden]{display:none!important}
+.toplace{border:2px solid var(--brand)}.po{border:1px solid var(--border);border-radius:12px;padding:14px;margin-top:12px;display:grid;grid-template-columns:1fr auto;gap:12px}.po.late{border-color:#b42318;background:#fdf1f0}
+.po h3{margin:0 0 4px;font-size:16px}.po .items{margin:8px 0;font-size:14px}.po .items div{padding:4px 0;border-bottom:1px dashed var(--border)}.po .items small{display:block;color:var(--text-2);font-size:12px}
+.po .actions{display:flex;flex-direction:column;gap:8px;min-width:210px}.copy{cursor:pointer;border:1px dashed var(--border);border-radius:6px;padding:2px 8px;font-weight:700;background:var(--surface)}
+.newbadge{background:#b42318;color:#fff;border-color:transparent;margin-left:4px}
 .pickup-toggle{display:flex;gap:12px;align-items:center;padding:12px 14px;border:1px solid var(--border);border-radius:12px;background:var(--surface-2)}.pickup-toggle.on{border-color:var(--good)}
 .switch-btn{position:relative;flex:none;width:52px;height:30px;border-radius:99px;border:0;background:#c9cfc8;cursor:pointer;transition:background .15s}.switch-btn .knob{position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:50%;background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.3);transition:left .15s}.pickup-toggle.on .switch-btn{background:var(--good)}.pickup-toggle.on .switch-btn .knob{left:25px}.switch-btn:disabled{opacity:.6}
 .ok{color:var(--good);font-weight:600}.bad{color:#b42318;font-weight:600}.warn{color:var(--warn)}tr.pick{cursor:pointer}tr.pick:hover td{background:var(--surface-2)}td.url{max-width:420px;word-break:break-all;font-size:12px}.cols3{display:grid;grid-template-columns:1fr;gap:14px}@media(min-width:1100px){.cols3{grid-template-columns:1fr 1fr}}
@@ -109,7 +113,7 @@ code{font-size:12px}
 <body>
 <header>
   <h1>Ordering Board <small>localhost</small></h1>
-  <nav class="tabs" role="tablist"><button data-tab="analytics" role="tab">Analytics</button><button data-tab="locations" role="tab">Locations &amp; devices</button><button data-tab="ops" role="tab">Restaurants &amp; orders <span class="tag" id="attnCount" hidden></span></button><button data-tab="audit" role="tab">Agent audit</button></nav>
+  <nav class="tabs" role="tablist"><button data-tab="analytics" role="tab">Analytics</button><button data-tab="locations" role="tab">Locations &amp; devices</button><button data-tab="ops" role="tab">Restaurants &amp; orders <span class="tag" id="attnCount" hidden></span><span class="tag newbadge" id="placeBadge" hidden></span></button><button data-tab="audit" role="tab">Agent audit</button></nav>
   <span class="live" id="live"><i></i><span id="liveText">Connecting…</span></span>
   <div class="filters" id="analyticsFilters">
     <select id="locFilter" aria-label="Location"><option value="">All locations</option></select>
@@ -184,6 +188,10 @@ code{font-size:12px}
 </main>
 <main id="opsView" hidden>
   <div class="err" id="opsErr"></div>
+  <section class="card span-12 toplace" id="toPlaceCard">
+    <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap"><div><h2 style="margin:0">Orders to place <span class="tag" id="toPlaceCount">0</span></h2><p class="hint">Paid orders waiting for you. Place each one on the restaurant's site with the pickup name shown, then enter the restaurant's confirmation number. The customer's card is only charged after that. If the restaurant can't take it, release the hold and the customer pays nothing.</p></div><button class="btn small ghost" id="soundBtn">🔔 Turn on sound alerts</button></div>
+    <div id="toPlace"></div>
+  </section>
   <section class="card span-12" id="integ"></section>
   <section class="card span-12">
     <h2>Orders that need attention</h2><p class="hint">Paid orders waiting on the restaurant, or flagged for a person. Cards are only charged after a verified restaurant confirmation; nothing is retried automatically.</p>
@@ -372,7 +380,7 @@ api('/api/locations').then(d=>{L=d;fillLocFilter()}).catch(()=>{});
 /* ---------- Restaurants, menus and orders that need attention ---------- */
 const when=t=>t?new Date(t).toLocaleString([],{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):'—';
 let OPS=null;
-async function loadOps(){try{const [a,r,c,l]=await Promise.all([api('/api/attention'),api('/api/restaurants'),api('/api/candidates'),L.locations.length?Promise.resolve(L):api('/api/locations')]);if(!L.locations.length)L=l;OPS={...a,restaurants:r.restaurants,candidates:c.candidates};renderDiscover();$('#opsErr').classList.remove('show');renderOps()}catch(e){$('#opsErr').classList.add('show');$('#opsErr').textContent='Could not load: '+e.message}}
+async function loadOps(){try{const [a,r,c,l]=await Promise.all([api('/api/attention'),api('/api/restaurants'),api('/api/candidates'),L.locations.length?Promise.resolve(L):api('/api/locations')]);if(!L.locations.length)L=l;OPS={...a,orders:a.orders.filter(o=>o.status!=='to_place'),restaurants:r.restaurants,candidates:c.candidates};renderDiscover();$('#opsErr').classList.remove('show');renderOps()}catch(e){$('#opsErr').classList.add('show');$('#opsErr').textContent='Could not load: '+e.message}}
 function renderOps(){const i=OPS.integrations;
  const n=OPS.orders.filter(o=>o.status==='review').length;const c=$('#attnCount');c.hidden=!n;c.textContent=n;
  $('#integ').innerHTML='<h2>Integrations <span class="tag mode-'+i.mode+'">'+(i.mode==='live'?'LIVE':'TEST MODE')+'</span></h2><p class="hint">'+(i.mode==='live'?'Real webhooks and real card payments.':'Mock workflows and Stripe test payments. Set INTEGRATIONS_MODE=live on Vercel once the real workflows are connected.')+'</p>'+
@@ -428,6 +436,39 @@ async function showRun(key){openRun=key;const d=await api('/api/audit/'+key).cat
  }
  h+='<h3>Every step</h3><table><thead><tr><th class="num">#</th><th>Time</th><th>By</th><th>Action</th><th>Link</th><th>What</th><th>Option / qty</th><th>Result</th>'+(d.order?'<th>Cart line</th>':'')+'</tr></thead><tbody>'+d.steps.map(s=>'<tr><td class="num">'+s.seq+'</td><td class="muted">'+tm(s.step_ts||s.received_at)+'</td><td>'+esc(s.source)+'</td><td>'+esc(s.action)+'</td><td class="url">'+(s.url?esc(s.url)+(s.on_site===false?' <span class="bad">off site</span>':''):'')+'</td><td>'+esc(s.item_name||s.target||'')+(s.detail?'<div class="muted" style="font-size:11px">'+esc(JSON.stringify(s.detail)).slice(0,160)+'</div>':'')+'</td><td>'+esc([s.modifier?s.modifier.group+': '+s.modifier.option:'',s.quantity!=null?'qty '+s.quantity:''].filter(Boolean).join(' · '))+'</td><td>'+(s.result==='error'?'<span class="bad">error</span>':esc(s.result||''))+(s.screenshot_url?' <a href="'+esc(s.screenshot_url)+'" target="_blank" rel="noopener">screenshot</a>':'')+'</td>'+(d.order?'<td>'+(matchedBy[s.seq]||'')+'</td>':'')+'</tr>').join('')+'</tbody></table>';
  el.innerHTML=h;$('#closeRun').onclick=()=>{openRun=null;el.hidden=true};el.scrollIntoView({behavior:'smooth',block:'start'})}
+
+/* ---------- Orders to place (manual ordering) ---------- */
+let seenToPlace=null,soundOn=false;try{soundOn=localStorage.getItem('ob_sound')==='1'}catch(e){}
+const mins=t=>Math.max(0,Math.round((Date.now()-new Date(t))/60000));
+function beep(){try{const a=new (window.AudioContext||window.webkitAudioContext)();[0,0.25,0.5].forEach(d=>{const o=a.createOscillator(),g=a.createGain();o.frequency.value=880;o.connect(g);g.connect(a.destination);g.gain.setValueAtTime(0.25,a.currentTime+d);g.gain.exponentialRampToValueAtTime(0.001,a.currentTime+d+0.2);o.start(a.currentTime+d);o.stop(a.currentTime+d+0.22)})}catch(e){}}
+function renderSoundBtn(){$('#soundBtn').textContent=soundOn?'🔔 Sound alerts on':'🔕 Turn on sound alerts'}
+$('#soundBtn').onclick=()=>{soundOn=!soundOn;try{localStorage.setItem('ob_sound',soundOn?'1':'0')}catch(e){}if(soundOn){beep();if('Notification' in window&&Notification.permission==='default')Notification.requestPermission()}renderSoundBtn()};renderSoundBtn();
+function renderToPlace(list){
+ $('#toPlaceCount').textContent=list.length;const b=$('#placeBadge');b.hidden=!list.length;b.textContent=list.length+' to place';
+ document.title=(list.length?'('+list.length+') Orders to place · ':'')+'Ordering Board';
+ $('#toPlace').innerHTML=list.length?list.map(o=>{const age=mins(o.placement_requested_at||o.ts),late=age>=10,pickup='Lobby '+o.order_code;
+  return '<div class="po'+(late?' late':'')+'"><div><h3>'+esc(o.restaurant_name)+' · <code>'+esc(o.order_code)+'</code>'+(o.test_mode?' <span class="tag mode-test">test</span>':'')+'</h3>'+
+  '<div class="muted" style="font-size:13px">Waiting <b'+(late?' class="bad"':'')+'>'+age+' min</b> · '+(o.delivery==='pickup'?'Customer picks up at the restaurant':o.drop_at?'Lobby drop '+when(o.drop_at):'ASAP')+(o.restaurant_address?' · '+esc(o.restaurant_address):'')+'</div>'+
+  '<p style="margin:8px 0 0">Pickup name: <span class="copy" data-copy="'+esc(pickup)+'" title="Click to copy">'+esc(pickup)+'</span> · Order time: <b>ASAP</b></p>'+
+  '<div class="items">'+(o.items||[]).map(i=>'<div><b>'+i.qty+' × '+esc(i.item)+'</b> <span class="muted">('+money(i.base_price)+' each at the restaurant)</span>'+((i.modifiers||[]).length?'<small>'+i.modifiers.map(m=>esc(m.group)+': '+esc(m.option)+(m.base_price?' (+'+money(m.base_price)+')':'')).join(' · ')+'</small>':'<small>No options chosen</small>')+'</div>').join('')+'</div>'+
+  '<div style="font-size:13px">Restaurant should charge about <b>'+money(o.restaurant_expected_total)+'</b> ('+money(o.restaurant_subtotal)+' + tax) · Customer authorized <b>'+money(o.total)+'</b></div></div>'+
+  '<div class="actions">'+(o.ordering_url?'<a class="btn small" href="'+esc(o.ordering_url)+'" target="_blank" rel="noopener">Open ordering site ↗</a>':'<span class="bad">No ordering link saved</span>')+
+  '<button class="btn small" data-placed="'+esc(o.order_code)+'" style="background:var(--good)">✓ Placed: enter confirmation</button>'+
+  '<button class="btn small danger" data-cant="'+esc(o.order_code)+'">✗ Restaurant can’t take it</button></div></div>'}).join(''):'<div class="empty">No orders waiting. New paid orders appear here with a sound alert.</div>';
+ $('#toPlace').querySelectorAll('[data-copy]').forEach(e=>e.onclick=()=>{navigator.clipboard?.writeText(e.dataset.copy);toast('Copied '+e.dataset.copy)});
+ $('#toPlace').querySelectorAll('[data-placed]').forEach(b=>b.onclick=async()=>{const code=b.dataset.placed,o=list.find(x=>x.order_code===code);
+  const n=prompt('Restaurant confirmation / order number for '+code+':');if(!n)return;
+  const t=prompt('Total the restaurant charged (from its confirmation), e.g. '+Number(o.restaurant_expected_total).toFixed(2)+':',Number(o.restaurant_expected_total).toFixed(2));if(t==null)return;
+  if(!confirm('Charge the customer '+money(o.total)+' for '+code+' now?'))return;
+  b.disabled=true;try{const r=await api('/api/orders/'+code+'/confirm','POST',{confirmation_number:n,total_charged:Number(t)});toast(r.status==='confirmed'?'Confirmed · customer charged':'Status: '+r.status)}catch(e){toast(e.message)}loadOps();pollPlace()});
+ $('#toPlace').querySelectorAll('[data-cant]').forEach(b=>b.onclick=async()=>{const code=b.dataset.cant;const why=prompt('Why can’t it be placed? (shown in the log)','Restaurant unavailable');if(why==null)return;
+  b.disabled=true;try{await api('/api/orders/'+code+'/release','POST',{note:why});toast('Hold released · customer not charged')}catch(e){toast(e.message)}loadOps();pollPlace()});
+}
+async function pollPlace(){try{const a=await api('/api/attention');const list=a.orders.filter(o=>o.status==='to_place');
+ const codes=new Set(list.map(o=>o.order_code));
+ if(seenToPlace){const fresh=[...codes].filter(c=>!seenToPlace.has(c));if(fresh.length){if(soundOn)beep();if('Notification' in window&&Notification.permission==='granted')new Notification('New order to place',{body:fresh.join(', ')});toast(fresh.length+' new order'+(fresh.length>1?'s':'')+' to place')}}
+ seenToPlace=codes;renderToPlace(list)}catch(e){}}
+pollPlace();setInterval(pollPlace,8000);
 if(['#analytics','#locations','#ops','#audit'].includes(location.hash))state.tab=location.hash.slice(1);
 showTab(state.tab||'analytics');setInterval(()=>{if(state.tab==='analytics')load();else if(state.tab==='ops'&&!document.activeElement?.closest('#restList,#candidates,.rowbtns')&&!discBusy)loadOps();else if(state.tab==='audit'&&!openRun)loadAudit()},10000);
 </script>

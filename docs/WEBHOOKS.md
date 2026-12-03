@@ -465,3 +465,25 @@ The webhook endpoint needs these events:
 - `payment_intent.canceled`
 
 Card authorizations expire after about 7 days, so resolve review items promptly.
+
+---
+
+## 7. Manual ordering (`ORDERING_METHOD=manual`)
+
+Use this until an ordering workflow places orders automatically. It needs `INTEGRATIONS_MODE=live`, the live Stripe key and webhook secret, and `ORDERING_METHOD=manual` on Vercel and in the local `.env`.
+
+How an order moves:
+
+1. **The customer pays on their phone.** The card is only authorized.
+2. **Stripe confirms the authorization.** The order moves to `to_place`, exactly once even if Stripe repeats the event.
+3. **The order appears for staff.** It shows under **Restaurants & orders → Orders to place**, with a sound alert, a desktop notification and a tab badge. The entry includes:
+   - the restaurant's ordering link;
+   - the pickup name (`Lobby <order code>`);
+   - each item with its options and restaurant prices;
+   - the total the restaurant should charge.
+4. **Staff place the order** on the restaurant's site with that pickup name, ASAP, then click **✓ Placed** and enter the restaurant's confirmation number and total. The card is captured.
+5. **If the restaurant can't take the order,** staff click **✗ Restaurant can't take it.** The hold is released and the customer pays nothing.
+
+The customer's phone shows "Placing your order…" until step 4, then the confirmation. Orders still waiting after 10 minutes turn red. Card holds expire after about 7 days.
+
+The Stripe key needs **PaymentIntents: write** to capture and release. This was verified with a never-confirmed $0.50 intent that was then canceled.

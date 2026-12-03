@@ -26,6 +26,10 @@ export function menuWebhook() {
   };
 }
 
+// ORDERING_METHOD=manual: paid orders go to the dashboard's "Orders to place" queue and staff place them on the
+// restaurant's site by hand; the card is charged only after they enter the restaurant's confirmation.
+export const orderingMethod = () => (process.env.ORDERING_METHOD === 'manual' ? 'manual' : 'webhook');
+
 export function paymentsStatus() {
   const test = !isLive();
   const key = stripeKey(test);
@@ -33,8 +37,9 @@ export function paymentsStatus() {
   const keyOk = test ? /^(sk|rk)_test_/.test(key) : /^(sk|rk)_live_/.test(key);
   const secretOk = test ? !!process.env.STRIPE_TEST_WEBHOOK_SECRET : !!process.env.STRIPE_WEBHOOK_SECRET;
   return {
-    enabled: keyOk && secretOk && !!hook.url && !!hook.secret,
+    enabled: keyOk && secretOk && (orderingMethod() === 'manual' || (!!hook.url && !!hook.secret)),
     mode: test ? 'test' : 'live',
+    ordering: orderingMethod(),
   };
 }
 

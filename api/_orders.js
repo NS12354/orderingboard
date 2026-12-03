@@ -8,14 +8,14 @@
 // Every transition is a conditional UPDATE on the current status, so duplicate webhook deliveries
 // (Stripe or the ordering workflow) can never place, capture or release an order twice.
 import { sql } from './_db.js';
-import { orderingWebhook, SITE } from './_mode.js';
+import { orderingWebhook, orderingMethod, SITE } from './_mode.js';
 import { sign } from './_sign.js';
 import { stripe } from './_stripe.js';
 import { startRun, finishRun, recordSteps, cleanSteps, cartSignature, checkOrderRun } from './_audit.js';
 
 export const PLACEMENT_TIMEOUT_MIN = Number(process.env.PLACEMENT_TIMEOUT_MIN) || 10;
 export const PICKUP_LEAD_MIN = Number(process.env.PICKUP_LEAD_MIN) || 25;
-export const ACTIVE = ['authorized', 'placing', 'capturing', 'releasing', 'review'];
+export const ACTIVE = ['authorized', 'to_place', 'placing', 'capturing', 'releasing', 'review'];
 
 export async function log(code, kind, detail = null) {
   try { await sql`INSERT INTO order_log (order_code, kind, detail) VALUES (${code}, ${kind}, ${detail && JSON.stringify(detail)}::jsonb)`; }
@@ -88,6 +88,16 @@ function placementPayload(o, r, loc, attempt, live) {
 // Sends the order placement webhook. Allowed from 'authorized' (first try) or 'review' (manual retry).
 // The kiosk order ID is the idempotency key, so the workflow must never place it twice.
 export async function placeOrder(code, { retry = false } = {}) {
+  // Manual ordering: hand the order to staff ("Orders to place" in the dashboard). Exactly once per order.
+  if (orderingMethod() === 'manual') {
+    const [m] = await sql`UPDATE orders SET status = 'to_place', placement_status = 'manual', placement_attempts = placement_attempts + 1,
+                            placement_requested_at = now(), review_reason = NULL
+                          WHERE order_code = ${code} AND status = ANY(${retry ? ['review'] : ['authorized']}) AND released_at IS NULL AND captured_at IS NULL
+                          RETURNING order_code`;
+    if (!m) return { duplicate: true };
+    await log(code, 'sent_to_staff', { method: 'manual' });
+    return { manual: true };
+  }
   const hook = orderingWebhook();
   const [o] = await sql`
     UPDATE orders SET status = 'placing', placement_status = 'sending', placement_attempts = placement_attempts + 1,
@@ -231,7 +241,7 @@ export async function release(code, reason) {
 // Admin action from the dashboard: release a held payment for an order under review.
 export async function adminRelease(code, reason = 'Released by admin') {
   const [moved] = await sql`UPDATE orders SET status = 'releasing', placement_error = coalesce(placement_error, ${reason})
-                            WHERE order_code = ${code} AND status IN ('review', 'authorized') AND captured_at IS NULL RETURNING order_code`;
+                            WHERE order_code = ${code} AND status IN ('review', 'authorized', 'to_place') AND captured_at IS NULL RETURNING order_code`;
   if (!moved) return { error: 'Order is not waiting for review' };
   return release(code, reason);
 }

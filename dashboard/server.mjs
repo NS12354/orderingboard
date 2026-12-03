@@ -167,7 +167,9 @@ async function restaurantsList() {
 async function attention() {
   await sweepOrders();
   const orders = await sql`
-    SELECT order_code, ts, status, restaurant_name, total, restaurant_expected_total, markup_total, delivery, drop_at, pickup_at, test_mode,
+    SELECT order_code, ts, status, restaurant, restaurant_name, total, subtotal, tax, restaurant_subtotal, restaurant_expected_total, markup_total, delivery, drop_at, pickup_at, test_mode, instructions,
+           placement_requested_at, (SELECT ordering_url FROM restaurants r WHERE r.idx = o.restaurant) AS ordering_url,
+           (SELECT address FROM restaurants r WHERE r.idx = o.restaurant) AS restaurant_address,
            placement_attempts, placement_id, placement_error, review_reason, restaurant_confirmation, authorized_at, items,
            (SELECT json_agg(json_build_object('ts', l.ts, 'kind', l.kind, 'detail', l.detail) ORDER BY l.ts DESC)
               FROM (SELECT * FROM order_log WHERE order_code = o.order_code ORDER BY ts DESC LIMIT 6) l) AS log
@@ -328,7 +330,7 @@ async function management(req, url) {
     const number = String(b.confirmation_number || '').trim().slice(0, 80);
     const total = Number(b.total_charged);
     if (!number || !Number.isFinite(total) || total < 0) return [400, { error: 'Enter the restaurant confirmation number and the total it charged' }];
-    const out = await confirmAndCapture(code, { confirmation_number: number, total_charged: total, manual: true, verified_at: new Date().toISOString() }, ['review']);
+    const out = await confirmAndCapture(code, { confirmation_number: number, total_charged: total, manual: true, placed_by: 'staff', verified_at: new Date().toISOString() }, ['review', 'to_place']);
     return out.duplicate ? [400, { error: 'Only orders under review can be confirmed manually' }] : [200, out];
   }
   return null;
