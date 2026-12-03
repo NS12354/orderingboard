@@ -150,22 +150,37 @@ If the menu changes before payment, checkout returns `409` and the phone asks th
 
 ## 2. Pricing
 
-| | Restaurant (sent to the workflow) | Kiosk (shown and charged) |
-|---|---|---|
-| Entrée | `base_price` | `base_price + ENTREE_MARKUP` per unit |
-| Side, drink, dessert, other | `base_price` | same |
-| Modifiers | option price | same |
+Item prices on the kiosk, phone and Stripe page are **exactly the restaurant's prices**, options included.
 
-- The kiosk shows the kiosk price everywhere: on the menu, the item screen, the cart, the phone checkout and the Stripe payment page.
-- The server recomputes every price; it never trusts the browser.
-- Built-in menus classify items by category. Naan & breads, rice, soup, desserts, sides and drinks are not entrées.
+The service fee, `ENTREE_MARKUP` (default $2), is charged **once per entrée unit**. It's shown together with sales tax as **Taxes & Fees**:
 
-Each order stores these amounts:
+| Line | Amount |
+|---|---|
+| Subtotal | the restaurant's prices |
+| Taxes & Fees | sales tax on the subtotal, plus $2 × the number of entrées |
+| Delivery | $0, or the ASAP fee |
+| Total | the sum of the lines above |
 
-- `subtotal` and `total`: what the customer pays;
-- `restaurant_subtotal`: base prices;
-- `markup_total`;
-- `restaurant_expected_total`: base prices plus estimated tax.
+### Which items are entrées
+
+Only entrées carry the fee. Items are classified in this order:
+
+1. **Fees and utensils** (bags, utensils, napkins, packaging) are never entrées.
+2. **Drinks:** by category, by drink name, or by an unmistakable description (% ABV, junmai and similar).
+3. **Desserts:** by category or dessert name.
+4. **Sides and appetizers:** by the restaurant's own category (Appetizers, Apps, Sides, Extras, Soup, Naan…). Side words like rice, chips or fries count only when the item isn't clearly a dish.
+5. **Small add-ons:** very cheap items in a mixed category, under $6 and under 40% of the restaurant's typical price.
+6. **Everything else is an entrée.**
+
+### What's stored on each order
+
+- `subtotal` and `restaurant_subtotal`: the restaurant's prices, which are equal;
+- `tax`: sales tax;
+- `markup_total`: the service fee;
+- `total`: what the customer pays;
+- `restaurant_expected_total`: the restaurant's prices plus estimated tax.
+
+The restaurant workflow and staff always see the restaurant's prices.
 
 ---
 

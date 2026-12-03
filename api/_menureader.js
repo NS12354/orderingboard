@@ -21,16 +21,26 @@ const norm = t => String(t || '').toLowerCase().replace(/^\s*\d+\.\s*/, '').repl
 const slug = t => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 60);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
-const DRINK = /\b(drinks?|beverages?|soda|pop|juice|coffee|tea|lemonade|energy|water|lassi|smoothie|cola|sprite)\b/i;
-const DESSERT = /\b(desserts?|cookies?|brownies?|sweets?|cake|ice cream|bar)\b/i;
-const SIDE = /\b(sides?|side of|chips|fries|combos?|bread|naan|rice|soup|extras?|add[- ]ons?|sauces?|trio)\b/i;
-// The item's own name decides first; a mixed category ("Chips, Drinks & Combos") only decides when the name doesn't.
-function kindOf(category, name) {
-  for (const t of [name, category]) {
-    const hits = [DRINK.test(t) && 'drink', DESSERT.test(t) && 'dessert', SIDE.test(t) && 'side'].filter(Boolean);
-    if (hits.length === 1) return hits[0];
-    if (hits.length > 1) return t === name ? hits[0] : 'side';
-  }
+// What kind of item this is. Only entrées carry the per-entrée service fee; sides, drinks, desserts,
+// appetizers and fees/utensils never do. Rules in priority order, using the restaurant's own categories first.
+const FEE_ITEM = /utensil|napkin|chopstick|cutlery|\bstraws?\b|bag (charge|fee)|\bbags?\b.*(charge|fee)|packaging|service (fee|charge)|^bags?$|plastic ware/i;
+const DRINK_CAT = /drink|beverage|\bbeer\b|\bwine\b|\bsake\b|\bsoda|juice|coffee|\btea\b|latte|lemonade|cocktail|smoothie|shake|lassi|kombucha|\bboba\b/i;
+const DRINK_NAME = /\b(drinks?|soda|pop|juice|coffee|espresso|tea|latte|lemonade|water|beer|wine|sake|lager|ale|ipa|cocktail|smoothie|shake|lassi|kombucha|coke|coca[- ]cola|sprite|pepsi|fanta|asahi|corona|heineken|sapporo|kirin|red bull|blue moon|hawaiian sun|ramune|calpico|energy|matcha latte|seltzer|sparkling)\b/i;
+// Only unmistakable drink details count (ingredients like "beer-battered" or "red wine vinaigrette" don't).
+const DRINK_DESC = /(\d+(\.\d+)?\s?% ?(abv|alc)|\bjunmai\b|\bginjo\b|\bdaiginjo\b|\bnigori\b|\b\d+\s?ml\b)/i;
+const DESSERT_CAT = /dessert|sweets|treats|bakery|pastr/i;
+const DESSERT_NAME = /\b(cookie|brownie|cake|cheesecake|ice cream|sorbet|gelato|panna cotta|tiramisu|mochi|gulab jamun|kheer|ras malai|pudding|donut|doughnut|churro|cupcake|macaron)s?\b/i;
+const SIDE_CAT = /appetizer|\bapps?\b|starter|small plates?|snacks?|\bsides?\b|side of|extras?|add-?ons?|^soups?$|^soups? (&|and) salads?$|\bnaan\b|\bbreads?\b|\bchips\b|condiment|\bsauces?\b|dressings?/i;
+const SIDE_NAME = /^(side|extra)\b|^side of|\b(fries|chips|naan|roti|rice|papadum|raita|chutney|pickles?|achar|sauce|dressing|miso soup|edamame)\b/i;
+const DISH = /bowl|plate|curry|biryani|\bdon\b|donburi|fish (&|and) chips|chicken|beef|pork|lamb|goat|salmon|tuna|shrimp|prawn|tofu|steak|sandwich|sando|burger|pizza|\bpie\b|wrap|burrito|taco|udon|ramen|noodle|teriyaki|combo|meal|platter/i;
+function kindOf(category, name, price = 0, median = 0, desc = '') {
+  const c = String(category || ''), n = String(name || ''), d = String(desc || '');
+  if (FEE_ITEM.test(c + ' ' + n)) return 'other';
+  if (DRINK_CAT.test(c) || (DRINK_NAME.test(n) && !DISH.test(n)) || (DRINK_DESC.test(d) && !DISH.test(n))) return 'drink';
+  if (DESSERT_CAT.test(c) || DESSERT_NAME.test(n)) return 'dessert';
+  if (SIDE_CAT.test(c)) return 'side';
+  if (SIDE_NAME.test(n) && !DISH.test(n)) return 'side';
+  if (median && price < Math.max(6, median * 0.4)) return 'side'; // small add-ons hidden in a mixed category
   return 'entree';
 }
 // Party bundles and catering items hidden inside ordinary categories.
@@ -642,6 +652,7 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
   const counts = new Map(); keep.forEach(it => it.img && counts.set(it.img, (counts.get(it.img) || 0) + 1));
   keep.forEach(it => { if (it.img && counts.get(it.img) >= Math.max(4, keep.length * 0.3)) it.img = null; });
   const categories = new Map(), ids = new Set();
+  const sorted = keep.map(i => i.price).sort((a, b) => a - b), medianPrice = sorted[Math.floor(sorted.length / 2)] || 0;
   let enriched = 0, withOptions = 0;
   for (const it of keep) {
     let description = it.desc.replace(/\r/g, '').replace(/\n{2,}/g, ' ').replace(/\s+/g, ' ').trim();
@@ -664,7 +675,7 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
     if (!categories.has(cat)) categories.set(cat, []);
     categories.get(cat).push({
       id, name: it.name.slice(0, 120), description: description.slice(0, 300), base_price: Math.round(it.price * 100) / 100,
-      kind: kindOf(it.category, it.name), available: !it.soldOut, image_url: it.img, modifier_groups: groups,
+      kind: kindOf(it.category, it.name, it.price, medianPrice, it.desc), available: !it.soldOut, image_url: it.img, modifier_groups: groups,
     });
   }
   if (skipped.size) step({ action: 'other', target: 'Skipped catering / bulk categories', detail: { categories: [...skipped] } });
@@ -691,3 +702,5 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
   step({ action: 'other', target: 'Quality check passed', detail: { items: total, categories: categories.size, with_photos: photos, address: data.address || null } });
   return { status: 'ok', menu, steps, notes, address: data.address || null, stats: { items: keep.length, options_read: optionMap.size, with_options: withOptions } };
 }
+
+export { kindOf };

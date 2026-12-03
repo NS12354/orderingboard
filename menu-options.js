@@ -11,7 +11,10 @@ let ENTREE_MARKUP=2;
 const NON_ENTREE_CATS=/^(naan & breads|rice|soup|lassi & drinks|desserts|sides|drinks)$/i;
 // Item rows: [name, basePrice, desc, category, img?, meta?]; meta {k: kind, g: groups, id} comes from webhook menus.
 function itemKind(i,j){const x=R[i].items[j];return x[5]&&x[5].k||(NON_ENTREE_CATS.test(x[3])?(/drink|lassi/i.test(x[3])?'drink':'side'):'entree')}
-function kioskPrice(i,j){return Math.round((R[i].items[j][1]+(itemKind(i,j)==='entree'?ENTREE_MARKUP:0))*100)/100}
+// Item prices on the kiosk are exactly the restaurant's prices. The service fee (ENTREE_MARKUP per entrée)
+// is shown with sales tax as "Taxes & Fees" instead of being added to item prices.
+function kioskPrice(i,j){return R[i].items[j][1]}
+function entreeFee(i,j){return itemKind(i,j)==='entree'?ENTREE_MARKUP:0}
 function getGroups(i,j){let x=R[i].items[j],c=x[3],g=[];
 if(x[5]&&x[5].g)return x[5].g.map(z=>({name:z.name,required:!!z.required,min:z.min??(z.required?1:0),multi:(z.max||1)>1,max:z.max||1,options:z.options.map(o=>opt(o.name,o.price,!!o.d,o.i))}));
 if(i===0){if(['Chicken dishes','Vegetarian dishes','Goat dishes','Lamb dishes','Biryani','Dal','Indo Chinese'].includes(c))g.push({name:'Spice level',required:true,options:['Mild','Medium','Hot'].map(x=>opt(x))});if(['Chicken dishes','Vegetarian dishes','Goat dishes','Lamb dishes','Dal'].includes(c))g.push({name:'Complete your meal',multi:true,options:[opt('White Basmati Rice',3.84),opt('Garlic Naan',4.39),opt('Mango Lassi',5.49)]});}

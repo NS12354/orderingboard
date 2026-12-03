@@ -87,11 +87,12 @@ try {
   // ---- pricing ----
   const p = await priceCart([[0, 1, 2, ['0:0']], [0, 52, 1, []]], 'scheduled', 'static');
   const bc = p.lines[0], coke = p.lines[1];
-  ok(bc.kind === 'entree' && bc.unit_cents === 1849 && bc.base_unit_cents === 1649, 'entrée gets +$2 (Butter Chicken 16.49 -> 18.49)');
-  ok(coke.kind === 'drink' && coke.unit_cents === coke.base_unit_cents, 'drink price unchanged');
-  ok(p.markup_total === 400 && p.restaurant_subtotal === 1649 * 2 + 274, 'markup total = $2 × 2 entrée units; base subtotal kept separate');
+  ok(bc.kind === 'entree' && bc.unit_cents === 1649 && bc.base_unit_cents === 1649 && bc.service_fee_cents === 400, 'entrée keeps the restaurant price; $2 × 2 service fee goes to Taxes & Fees');
+  ok(coke.kind === 'drink' && coke.unit_cents === coke.base_unit_cents && coke.service_fee_cents === 0, 'drinks: restaurant price, no service fee');
+  ok(p.markup_total === 400 && p.service_fee === 400 && p.restaurant_subtotal === 1649 * 2 + 274 && p.subtotal === p.restaurant_subtotal, 'subtotal = restaurant prices; service fee = $2 × 2 entrée units');
+  ok(p.taxes_and_fees === p.tax + 400 && p.total === p.subtotal + p.tax + 400 + p.fee, '"Taxes & Fees" = sales tax + service fee, included in the total');
   const withMod = await priceCart([[0, 0, 1, ['0:0', '1:1']]], 'scheduled', 'static');
-  ok(withMod.lines[0].unit_cents - withMod.lines[0].base_unit_cents === 200, 'modifier prices not marked up');
+  ok(withMod.lines[0].unit_cents === withMod.lines[0].base_unit_cents && withMod.lines[0].service_fee_cents === 200, 'modifiers at restaurant price; one $2 fee for one entrée');
   let threw = null; try { await priceCart([[0, 1, 1, ['0:0']]], 'scheduled', 'not-a-version'); } catch (e) { threw = e.message; }
   ok(/menu was just updated/.test(threw || ''), 'stale menu version rejected');
 
@@ -104,7 +105,7 @@ try {
   ok(rr.menu.items.find(x => x[0] === 'Grilled Chicken Plate')[5].g[1].options.length === 2, 'unavailable modifier option excluded');
   const v1 = rr.menu_version;
   const pm = await priceCart([[900, 0, 1, ['0:0', '1:0']]], 'scheduled', v1);
-  ok(pm.lines[0].unit_cents === 1450 + 200 + 400 && pm.lines[0].base_unit_cents === 1450 + 400, 'webhook menu priced: base + $2 entrée + modifier');
+  ok(pm.lines[0].unit_cents === 1450 + 400 && pm.lines[0].base_unit_cents === 1450 + 400 && pm.lines[0].service_fee_cents === 200, 'webhook menu priced at restaurant price + modifier; $2 fee separate');
   // included (default) ingredients: removing costs nothing and is sent as "No …"; extras cost their price
   const dm = await priceCart([[900, 0, 1, ['0:0', '2:1', '2:2']]], 'scheduled', v1);
   ok(dm.lines[0].options === 'Garlic · No Rice · Add Pickles' && dm.lines[0].base_unit_cents === 1450 + 75, 'defaults: removing is free, adding costs; changes described', dm.lines[0].options);

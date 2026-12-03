@@ -58,7 +58,8 @@ export default async function handler(req, res) {
     quantity: l.qty,
     price_data: { currency: 'usd', unit_amount: l.unit_cents, product_data: { name: l.item, description: l.options } },
   }));
-  if (priced.tax) line_items.push({ quantity: 1, price_data: { currency: 'usd', unit_amount: priced.tax, product_data: { name: 'Sales tax' } } });
+  if (priced.taxes_and_fees) line_items.push({ quantity: 1, price_data: { currency: 'usd', unit_amount: priced.taxes_and_fees,
+    product_data: { name: 'Taxes & Fees', ...(priced.service_fee ? { description: `Sales tax + ${'$' + (priced.service_fee / 100).toFixed(2)} service fee` } : {}) } } });
   if (priced.fee) line_items.push({ quantity: 1, price_data: { currency: 'usd', unit_amount: priced.fee, product_data: { name: 'ASAP delivery' } } });
 
   let session;

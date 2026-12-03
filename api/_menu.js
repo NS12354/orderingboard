@@ -30,7 +30,7 @@ export function buildCatalog(rows, entreeMarkup = markup()) {
   vm.runInNewContext(source() + `
     ;ENTREE_MARKUP = ${JSON.stringify(entreeMarkup)};
     for (const [i, m, v] of __pub) R[i] = Object.assign({}, m, { version: v });
-    globalThis.__m = { R, getGroups, itemKind, kioskPrice, describeMods, TAX_RATE, ASAP_FEE };`, ctx);
+    globalThis.__m = { R, getGroups, itemKind, kioskPrice, entreeFee, describeMods, TAX_RATE, ASAP_FEE };`, ctx);
   if (ctxCache.size > 4) ctxCache.delete(ctxCache.keys().next().value);
   ctxCache.set(key, ctx.__m);
   return ctx.__m;
@@ -54,7 +54,7 @@ export async function priceCart(cart, delivery, menuVersion) {
   return priceWith(m, cart, delivery);
 }
 
-export function priceWith({ R, getGroups, itemKind, kioskPrice, describeMods, TAX_RATE, ASAP_FEE }, cart, delivery) {
+export function priceWith({ R, getGroups, itemKind, kioskPrice, entreeFee, describeMods, TAX_RATE, ASAP_FEE }, cart, delivery) {
   if (!Array.isArray(cart) || !cart.length || cart.length > 30) throw new Error('Cart is empty or too large');
   const r = cart[0][0];
   if (!R[r]) throw new Error('Unknown restaurant');
@@ -97,16 +97,20 @@ export function priceWith({ R, getGroups, itemKind, kioskPrice, describeMods, TA
       options: describeMods(groups, mods),
       modifiers: [...removed, ...chosen].map(o => ({ group: o.group, option: o.option, base_price: o.price_cents / 100, ...(o.removed ? { removed: true } : {}) })),
       unit_cents: unit, line_cents: unit * qty, base_unit_cents: baseUnit, base_line_cents: baseUnit * qty,
+      service_fee_cents: cents(entreeFee(ri, j)) * qty,
     };
   });
   const subtotal = lines.reduce((s, l) => s + l.line_cents, 0);
   const tax = Math.round(subtotal * TAX_RATE);
   const fee = delivery === 'instant' ? cents(ASAP_FEE) : 0;
   const baseSubtotal = lines.reduce((s, l) => s + l.base_line_cents, 0);
+  // Service fee per entrée, shown together with sales tax as "Taxes & Fees" (item prices stay the restaurant's).
+  const serviceFee = lines.reduce((s, l) => s + l.service_fee_cents, 0);
   return {
     restaurant: r, restaurant_name: R[r].name, menu_version: R[r].version || 'static', lines,
-    subtotal, tax, fee, total: subtotal + tax + fee, item_count: lines.reduce((n, l) => n + l.qty, 0),
-    markup_total: subtotal - baseSubtotal,
+    subtotal, tax, service_fee: serviceFee, taxes_and_fees: tax + serviceFee, fee,
+    total: subtotal + tax + serviceFee + fee, item_count: lines.reduce((n, l) => n + l.qty, 0),
+    markup_total: serviceFee,
     restaurant_subtotal: baseSubtotal,
     // Expected restaurant-side total: base prices plus estimated sales tax (the restaurant computes the real tax).
     restaurant_expected_total: baseSubtotal + Math.round(baseSubtotal * TAX_RATE),
