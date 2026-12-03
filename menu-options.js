@@ -3,7 +3,7 @@
 const opt=(name,price=0,def=false,img)=>Object.assign(def?{name,price:0,def:true}:{name,price},img?{img}:{});
 // What the customer changed, in the restaurant's terms: removed defaults ("No Wild Rice") and added choices.
 // Used for the cart, the order record and staff, identically on the kiosk and the server.
-function describeMods(groups,keys){const picked=new Set(keys),out=[];groups.forEach((g,gi)=>{const hasDef=g.options.some(o=>o.def);g.options.forEach((o,oi)=>{const on=picked.has(gi+':'+oi);if(o.def&&!on)out.push('No '+o.name);else if(on&&!o.def)out.push((hasDef?'Add ':'')+o.name)})});return out.join(' · ')||'Standard'}
+function describeMods(groups,keys){const picked=new Set(keys),out=[];groups.forEach((g,gi)=>{const hasDef=g.options.some(o=>o.def),single=(g.max||1)<=1;g.options.forEach((o,oi)=>{const on=picked.has(gi+':'+oi);if(o.def&&!on){if(!single)out.push('No '+o.name)}else if(on&&!o.def)out.push((hasDef&&!single?'Add ':'')+o.name)})});return out.join(' · ')||'Standard'}
 const TAX_RATE=0.08625,ASAP_FEE=4.99;
 // Kiosk price = restaurant base price + markup on entrées only. Sides, drinks and modifiers are unchanged.
 // The server sends the configured markup in /api/config (pricing.entree_markup) and is the source of truth.

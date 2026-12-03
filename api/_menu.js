@@ -86,7 +86,8 @@ export function priceWith({ R, getGroups, itemKind, kioskPrice, describeMods, TA
     // Only changes are sent to the restaurant: added options, and removed defaults as "No …". Unchanged defaults are implied.
     const chosen = [...picked].flatMap(([g, os]) => os.filter(o => !groups[g].options[o].def)
       .map(o => ({ group: groups[g].name, option: groups[g].options[o].name, price_cents: cents(groups[g].options[o].price) })));
-    const removed = groups.flatMap((g, gi) => g.options.map((o, oi) => ({ o, oi })).filter(({ o, oi }) => o.def && !(picked.get(gi) || []).includes(oi))
+    // In single-choice groups (e.g. "Mixed in" vs "On the side") a different pick simply replaces the default.
+    const removed = groups.flatMap((g, gi) => (g.max || 1) <= 1 ? [] : g.options.map((o, oi) => ({ o, oi })).filter(({ o, oi }) => o.def && !(picked.get(gi) || []).includes(oi))
       .map(({ o }) => ({ group: g.name, option: 'No ' + o.name, price_cents: 0, removed: true })));
     const modCents = chosen.reduce((s, o) => s + o.price_cents, 0);
     const unit = cents(kioskPrice(ri, j)) + modCents;          // what the customer pays
