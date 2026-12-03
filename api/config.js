@@ -2,7 +2,7 @@
 // schedule, plus the server clock so kiosks never depend on the device's own clock or time zone.
 // Locations and device assignments are edited in the local dashboard.
 import { sql, str, allow, isBot } from './_db.js';
-import { paymentsStatus, markup } from './_mode.js';
+import { paymentsStatus, markup, servicePct } from './_mode.js';
 import { publishedMenus, menusVersion } from './_menu.js';
 
 export default async function handler(req, res) {
@@ -24,7 +24,7 @@ export default async function handler(req, res) {
   res.status(200).json({
     server_now: Date.now(),
     payments: paymentsStatus(),
-    pricing: { entree_markup: markup() },
+    pricing: { entree_markup: markup(), service_pct: servicePct() },
     menus_version: menusVersion(await publishedMenus()),
     location: loc && {
       id: loc.id, slug: loc.slug, name: loc.name, brand: loc.brand, address: loc.address,

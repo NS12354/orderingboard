@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import vm from 'node:vm';
 import { sql } from './_db.js';
-import { markup } from './_mode.js';
+import { markup, servicePct } from './_mode.js';
 
 let staticSrc;
 const read = f => readFileSync(join(process.cwd(), f), 'utf8');
@@ -24,13 +24,13 @@ export const menusVersion = rows => rows.map(r => `${r.idx}:${r.menu_version}`).
 // A sandbox holding R (with published menus applied), getGroups, itemKind, kioskPrice, TAX_RATE, ASAP_FEE.
 const ctxCache = new Map();
 export function buildCatalog(rows, entreeMarkup = markup()) {
-  const key = menusVersion(rows) + '|' + entreeMarkup;
+  const key = menusVersion(rows) + '|' + entreeMarkup + '|' + servicePct();
   if (ctxCache.has(key)) return ctxCache.get(key);
   const ctx = { __pub: rows.map(r => [r.idx, r.menu, r.menu_version]) };
   vm.runInNewContext(source() + `
-    ;ENTREE_MARKUP = ${JSON.stringify(entreeMarkup)};
+    ;ENTREE_MARKUP = ${JSON.stringify(entreeMarkup)}; SERVICE_PCT = ${JSON.stringify(servicePct())};
     for (const [i, m, v] of __pub) R[i] = Object.assign({}, m, { version: v });
-    globalThis.__m = { R, getGroups, itemKind, kioskPrice, entreeFee, describeMods, TAX_RATE, ASAP_FEE };`, ctx);
+    globalThis.__m = { R, getGroups, itemKind, kioskPrice, entreeFee, serviceFeeCents, describeMods, TAX_RATE, ASAP_FEE };`, ctx);
   if (ctxCache.size > 4) ctxCache.delete(ctxCache.keys().next().value);
   ctxCache.set(key, ctx.__m);
   return ctx.__m;
@@ -54,7 +54,7 @@ export async function priceCart(cart, delivery, menuVersion) {
   return priceWith(m, cart, delivery);
 }
 
-export function priceWith({ R, getGroups, itemKind, kioskPrice, entreeFee, describeMods, TAX_RATE, ASAP_FEE }, cart, delivery) {
+export function priceWith({ R, getGroups, itemKind, kioskPrice, entreeFee, serviceFeeCents, describeMods, TAX_RATE, ASAP_FEE }, cart, delivery) {
   if (!Array.isArray(cart) || !cart.length || cart.length > 30) throw new Error('Cart is empty or too large');
   const r = cart[0][0];
   if (!R[r]) throw new Error('Unknown restaurant');
@@ -104,8 +104,10 @@ export function priceWith({ R, getGroups, itemKind, kioskPrice, entreeFee, descr
   const tax = Math.round(subtotal * TAX_RATE);
   const fee = delivery === 'instant' ? cents(ASAP_FEE) : 0;
   const baseSubtotal = lines.reduce((s, l) => s + l.base_line_cents, 0);
-  // Service fee per entrée, shown together with sales tax as "Taxes & Fees" (item prices stay the restaurant's).
-  const serviceFee = lines.reduce((s, l) => s + l.service_fee_cents, 0);
+  // Service fee, shown together with sales tax as "Taxes & Fees" (item prices stay the restaurant's):
+  // whichever is greater, $ per entrée or a percentage of the subtotal.
+  const perEntree = lines.reduce((s, l) => s + l.service_fee_cents, 0);
+  const serviceFee = serviceFeeCents(perEntree, subtotal);
   return {
     restaurant: r, restaurant_name: R[r].name, menu_version: R[r].version || 'static', lines,
     subtotal, tax, service_fee: serviceFee, taxes_and_fees: tax + serviceFee, fee,

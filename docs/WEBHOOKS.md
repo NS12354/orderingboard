@@ -152,12 +152,17 @@ If the menu changes before payment, checkout returns `409` and the phone asks th
 
 Item prices on the kiosk, phone and Stripe page are **exactly the restaurant's prices**, options included.
 
-The service fee, `ENTREE_MARKUP` (default $2), is charged **once per entrée unit**. It's shown together with sales tax as **Taxes & Fees**:
+The service fee is **whichever is greater**:
+
+- `ENTREE_MARKUP` (default $2) × the number of entrées, or
+- `SERVICE_FEE_PCT` (default 10%) × the order subtotal.
+
+It's shown together with sales tax as **Taxes & Fees**:
 
 | Line | Amount |
 |---|---|
 | Subtotal | the restaurant's prices |
-| Taxes & Fees | sales tax on the subtotal, plus $2 × the number of entrées |
+| Taxes & Fees | sales tax on the subtotal, plus the greater of $2 × entrées or 10% of the subtotal |
 | Delivery | $0, or the ASAP fee |
 | Total | the sum of the lines above |
 

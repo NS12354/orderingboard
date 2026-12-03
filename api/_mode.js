@@ -43,6 +43,11 @@ export function paymentsStatus() {
   };
 }
 
+export const servicePct = () => {
+  const n = Number(process.env.SERVICE_FEE_PCT ?? 0.10);
+  return Number.isFinite(n) && n >= 0 && n <= 0.3 ? n : 0.10;
+};
+
 export const markup = () => {
   const n = Number(process.env.ENTREE_MARKUP ?? 2);
   return Number.isFinite(n) && n >= 0 && n <= 20 ? Math.round(n * 100) / 100 : 2;

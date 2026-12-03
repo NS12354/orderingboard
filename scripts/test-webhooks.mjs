@@ -91,6 +91,10 @@ try {
   ok(coke.kind === 'drink' && coke.unit_cents === coke.base_unit_cents && coke.service_fee_cents === 0, 'drinks: restaurant price, no service fee');
   ok(p.markup_total === 400 && p.service_fee === 400 && p.restaurant_subtotal === 1649 * 2 + 274 && p.subtotal === p.restaurant_subtotal, 'subtotal = restaurant prices; service fee = $2 × 2 entrée units');
   ok(p.taxes_and_fees === p.tax + 400 && p.total === p.subtotal + p.tax + 400 + p.fee, '"Taxes & Fees" = sales tax + service fee, included in the total');
+  // hybrid: whichever is greater, $2 per entrée or 10% of the subtotal
+  const big = await priceCart([[0, 1, 1, ['0:0']], [0, 52, 5, []]], 'scheduled', 'static'); // 1 entrée + 5 drinks: 10% > $2
+  ok(big.service_fee === Math.round(big.subtotal * 0.10) && big.service_fee > 200, 'hybrid fee: 10% when it is more than $2 per entrée', `${big.subtotal / 100} → fee ${big.service_fee / 100}`);
+  ok(p.service_fee === 400 && Math.round(p.subtotal * 0.10) < 400, 'hybrid fee: $2 per entrée when it is more than 10%', `${p.subtotal / 100} → fee ${p.service_fee / 100}`);
   const withMod = await priceCart([[0, 0, 1, ['0:0', '1:1']]], 'scheduled', 'static');
   ok(withMod.lines[0].unit_cents === withMod.lines[0].base_unit_cents && withMod.lines[0].service_fee_cents === 200, 'modifiers at restaurant price; one $2 fee for one entrée');
   let threw = null; try { await priceCart([[0, 1, 1, ['0:0']]], 'scheduled', 'not-a-version'); } catch (e) { threw = e.message; }

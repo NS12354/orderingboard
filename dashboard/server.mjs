@@ -9,7 +9,7 @@ import { requestMenuRefresh, sweepMenuRefreshes, checkOrderingUrl, abandonInterr
 import { ACTIVE, sweepOrders, placeOrder, adminRelease, confirmAndCapture, log } from '../api/_orders.js';
 import { reconcile, onSite } from '../api/_audit.js';
 import { startDiscovery, discoveryStatus, addCandidate, findOrdering } from '../api/_discover.js';
-import { isLive, paymentsStatus, menuWebhook, orderingWebhook, markup } from '../api/_mode.js';
+import { isLive, paymentsStatus, menuWebhook, orderingWebhook, markup, servicePct } from '../api/_mode.js';
 
 if (!process.env.DATABASE_URL) {
   console.error('DATABASE_URL missing. Put it in .env and run: npm run dashboard');
@@ -151,7 +151,7 @@ async function auditRun(kind, ref, attempt) {
 // ---------- Restaurants, menus and orders that need a person ----------
 function integrations() {
   const m = menuWebhook(), o = orderingWebhook(), p = paymentsStatus();
-  return { mode: isLive() ? 'live' : 'test', entree_markup: markup(), payments: p,
+  return { mode: isLive() ? 'live' : 'test', entree_markup: markup(), service_pct: servicePct(), payments: p,
            menu_webhook: !!(m.url && m.secret), ordering_webhook: !!(o.url && o.secret),
            menu_url_host: m.url ? new URL(m.url).host : null, ordering_url_host: o.url ? new URL(o.url).host : null };
 }

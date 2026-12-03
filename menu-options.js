@@ -7,7 +7,9 @@ function describeMods(groups,keys){const picked=new Set(keys),out=[];groups.forE
 const TAX_RATE=0.08625,ASAP_FEE=4.99;
 // Kiosk price = restaurant base price + markup on entrées only. Sides, drinks and modifiers are unchanged.
 // The server sends the configured markup in /api/config (pricing.entree_markup) and is the source of truth.
-let ENTREE_MARKUP=2;
+let ENTREE_MARKUP=2,SERVICE_PCT=0.10;
+// Service fee (shown in "Taxes & Fees"): whichever is greater, ENTREE_MARKUP per entrée or SERVICE_PCT of the subtotal.
+function serviceFeeCents(entreeFeeCents,subtotalCents){return Math.max(entreeFeeCents,Math.round(subtotalCents*SERVICE_PCT))}
 const NON_ENTREE_CATS=/^(naan & breads|rice|soup|lassi & drinks|desserts|sides|drinks)$/i;
 // Item rows: [name, basePrice, desc, category, img?, meta?]; meta {k: kind, g: groups, id} comes from webhook menus.
 function itemKind(i,j){const x=R[i].items[j];return x[5]&&x[5].k||(NON_ENTREE_CATS.test(x[3])?(/drink|lassi/i.test(x[3])?'drink':'side'):'entree')}
