@@ -1,7 +1,7 @@
 // Kiosk configuration: which location this device belongs to, its time zone, restaurants and drop
 // schedule, plus the server clock so kiosks never depend on the device's own clock or time zone.
 // Locations and device assignments are edited in the local dashboard.
-import { sql, str, allow } from './_db.js';
+import { sql, str, allow, isBot } from './_db.js';
 import { paymentsStatus, markup } from './_mode.js';
 import { publishedMenus, menusVersion } from './_menu.js';
 
@@ -10,7 +10,7 @@ export default async function handler(req, res) {
   const device = str(req.query.device, 64);
   const slug = str(req.query.loc, 64);
   let loc = null;
-  if (device) {
+  if (device && !isBot(req.headers['user-agent'])) {
     // register / touch the device, then use its assigned location
     const [d] = await sql`
       INSERT INTO devices (device_id, user_agent) VALUES (${device}, ${str(req.headers['user-agent'], 200)})

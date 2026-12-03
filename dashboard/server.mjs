@@ -5,7 +5,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { neon } from '@neondatabase/serverless';
-import { requestMenuRefresh, sweepMenuRefreshes, checkOrderingUrl, abandonInterruptedRefreshes } from '../api/_menus.js';
+import { requestMenuRefresh, sweepMenuRefreshes, checkOrderingUrl, abandonInterruptedRefreshes, verifyAddress } from '../api/_menus.js';
 import { ACTIVE, sweepOrders, placeOrder, adminRelease, confirmAndCapture, log } from '../api/_orders.js';
 import { reconcile, onSite } from '../api/_audit.js';
 import { discover, addCandidate } from '../api/_discover.js';
@@ -86,12 +86,21 @@ async function restaurantCatalog() {
   vm.runInNewContext(src + '\n;globalThis.__R = R;', ctx);
   const list = ctx.__R.map((r, i) => ({ r: i, name: r.name, type: r.type, img: r.img, address: r.address, ready: true }));
   // Restaurants added in the dashboard; they show on kiosks once a menu has been published.
-  for (const row of await sql`SELECT idx, name, address, menu IS NOT NULL AS ready, menu->>'type' AS type FROM restaurants ORDER BY idx`) {
+  for (const row of await sql`SELECT idx, name, address, lat, lon, menu IS NOT NULL AS ready, menu->>'type' AS type FROM restaurants ORDER BY idx`) {
     const c = list.find(x => x.r === row.idx);
-    if (c) Object.assign(c, { name: row.name, ready: c.ready || row.ready });
-    else list.push({ r: row.idx, name: row.name, type: row.type || 'Restaurant', img: 'lobby', address: row.address, ready: row.ready });
+    if (c) Object.assign(c, { name: row.name, ready: c.ready || row.ready, lat: row.lat, lon: row.lon, address: row.address || c.address });
+    else list.push({ r: row.idx, name: row.name, type: row.type || 'Restaurant', img: 'lobby', address: row.address, lat: row.lat, lon: row.lon, ready: row.ready });
   }
   return list;
+}
+
+// Every location gets map coordinates from its address, so restaurant distances can be shown everywhere.
+async function locateLocation(row) {
+  if (!row.address || (Number.isFinite(row.lat) && Number.isFinite(row.lon))) return row;
+  const geo = await verifyAddress(row.address).catch(() => null);
+  if (!geo) return { ...row, geocode_error: 'Address not found on the map; add the city and ZIP for distances' };
+  const [r] = await sql`UPDATE locations SET lat = ${geo.lat}, lon = ${geo.lon} WHERE id = ${row.id} RETURNING *`;
+  return r;
 }
 
 // ---------- Agent audit: every link pulled, every step, cross-checked with the touch screen ----------
@@ -159,7 +168,7 @@ function cleanRestaurant(b) {
 }
 async function restaurantsList() {
   await sweepMenuRefreshes();
-  return sql`SELECT idx, name, address, ordering_url, website, menu_version, menu_published_at, refresh_status, refresh_error, refresh_requested_at, refresh_progress,
+  return sql`SELECT idx, name, address, lat, lon, ordering_url, website, menu_version, menu_published_at, refresh_status, refresh_error, refresh_requested_at, refresh_progress,
                     jsonb_array_length(coalesce(menu->'items', '[]'::jsonb)) AS item_count,
                     (SELECT count(*)::int FROM jsonb_array_elements(coalesce(menu->'items', '[]'::jsonb)) x WHERE x->5->>'k' = 'entree') AS entree_count
              FROM restaurants ORDER BY idx`;
@@ -167,7 +176,7 @@ async function restaurantsList() {
 async function attention() {
   await sweepOrders();
   const orders = await sql`
-    SELECT order_code, ts, status, restaurant, restaurant_name, total, subtotal, tax, restaurant_subtotal, restaurant_expected_total, markup_total, delivery, drop_at, pickup_at, test_mode, instructions,
+    SELECT order_code, ts, status, restaurant, location_id, restaurant_name, total, subtotal, tax, restaurant_subtotal, restaurant_expected_total, markup_total, delivery, drop_at, pickup_at, test_mode, instructions,
            placement_requested_at, (SELECT ordering_url FROM restaurants r WHERE r.idx = o.restaurant) AS ordering_url,
            (SELECT address FROM restaurants r WHERE r.idx = o.restaurant) AS restaurant_address,
            placement_attempts, placement_id, placement_error, review_reason, restaurant_confirmation, authorized_at, items,
@@ -237,7 +246,7 @@ async function management(req, url) {
     for (let n = 2; (await sql`SELECT 1 FROM locations WHERE slug = ${slug}`).length; n++) slug = v.slug + '-' + n;
     const [row] = await sql`INSERT INTO locations (slug, name, brand, address, timezone, cutoff_min, restaurants, active, fulfillment)
       VALUES (${slug}, ${v.name}, ${v.brand}, ${v.address}, ${v.timezone}, ${v.cutoff_min}, ${JSON.stringify(v.restaurants)}::jsonb, ${v.active}, ${v.fulfillment}) RETURNING *`;
-    return [200, row];
+    return [200, await locateLocation(row)];
   }
   let m = p.match(/^\/api\/locations\/(\d+)$/);
   if (m && req.method === 'PUT') {
@@ -249,7 +258,7 @@ async function management(req, url) {
     const [row] = await sql`UPDATE locations SET name = ${v.name}, brand = ${v.brand}, address = ${v.address}, timezone = ${v.timezone},
       cutoff_min = ${v.cutoff_min}, restaurants = ${JSON.stringify(v.restaurants)}::jsonb, active = ${v.active}, fulfillment = ${v.fulfillment}, updated_at = now()
       WHERE id = ${+m[1]} RETURNING *`;
-    return row ? [200, row] : [404, { error: 'not found' }];
+    return row ? [200, await locateLocation(row)] : [404, { error: 'not found' }];
   }
   m = p.match(/^\/api\/locations\/(\d+)\/fulfillment$/);
   if (m && req.method === 'POST') {

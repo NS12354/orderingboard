@@ -1,8 +1,9 @@
 // Records kiosk interaction events (taps, screen views, funnel steps) in batches.
-import { sql, str, num, MODES, readJson, allow } from './_db.js';
+import { sql, str, num, MODES, readJson, allow, isBot } from './_db.js';
 
 export default async function handler(req, res) {
   if (!allow(req, res, ['POST'])) return;
+  if (isBot(req.headers['user-agent'])) return res.status(200).json({ ok: true, stored: 0, ignored: 'automated browser' });
   const b = readJson(req);
   const mode = MODES.has(b.mode) ? b.mode : 'demo';
   const device = str(b.device_id, 64);
