@@ -36,6 +36,8 @@ export function validateMenu(data, existing = {}) {
   const info = data.restaurant && typeof data.restaurant === 'object' ? data.restaurant : {};
   if (!isHttps(info.image_url)) err('restaurant.image_url must be an https URL');
   if (!isHttps(info.logo_url)) err('restaurant.logo_url must be an https URL');
+  if (info.brand_color != null && !/^#[0-9a-f]{6}$/i.test(info.brand_color)) err('restaurant.brand_color must be a #rrggbb color');
+  if (info.brand_font != null && !/^[\w .'-]{1,40}$/.test(info.brand_font)) err('restaurant.brand_font must be a font name');
 
   const ids = new Set();
   const items = [], cats = [];
@@ -108,6 +110,10 @@ export function validateMenu(data, existing = {}) {
     imgUrl: (dish && dish[4]) || info.image_url || info.logo_url || null,
     imgIsLogo: !(dish && dish[4]) && !info.image_url && !!info.logo_url,
     logoUrl: info.logo_url || null,
+    // Brand look on the kiosk: the restaurant's color (with readable text on it) and typeface.
+    brandColor: info.brand_color || null,
+    brandInk: info.brand_color ? (() => { const n = parseInt(info.brand_color.slice(1), 16), l = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; return l > 0.6 ? '#111111' : '#ffffff'; })() : null,
+    brandFont: info.brand_font || null,
     time: '', rating: '', ratings: '', // only verified, current information is shown on the kiosk
     address: existing.address || '', lat: existing.lat ?? null, lon: existing.lon ?? null, desc: info.description || existing.desc || '',
     categories: ['Featured items', 'All items', ...cats], items, featured, source: existing.source || '',

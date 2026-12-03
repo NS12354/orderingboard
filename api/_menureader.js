@@ -132,7 +132,32 @@ function extractInPage() {
     const og = document.querySelector('meta[property="og:image"],meta[name="og:image"]')?.content;
     return { logo, ogImage: og ? abs(og) : null };
   }
-  return { title: document.title, items, address, notes, ...brandImagesInPage() };
+  // The restaurant's brand: its main color (theme color, its own order/add buttons, header) and its typeface.
+  function brandThemeInPage() {
+    const rgb = c => { const m = String(c).match(/rgba?\((\d+),\s*(\d+),\s*(\d+)(?:,\s*([\d.]+))?/); return m && (m[4] === undefined || +m[4] >= 0.6) ? [+m[1], +m[2], +m[3]] : null; };
+    const hex = ([r, g, b]) => '#' + [r, g, b].map(v => v.toString(16).padStart(2, '0')).join('');
+    const sat = ([r, g, b]) => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b); return mx ? (mx - mn) / mx : 0; };
+    const lum = ([r, g, b]) => (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+    const usable = c => c && sat(c) >= 0.25 && lum(c) > 0.08 && lum(c) < 0.85; // not white/black/grey
+    const votes = new Map(), vote = (c, w) => { if (usable(c)) { const k = hex(c); votes.set(k, (votes.get(k) || 0) + w); } };
+    const meta = document.querySelector('meta[name="theme-color"]')?.content;
+    if (meta) { const d = document.createElement('div'); d.style.color = meta; document.body.appendChild(d); vote(rgb(getComputedStyle(d).color), 5); d.remove(); }
+    for (const b of [...document.querySelectorAll('button,a,[role=button]')].filter(e => e.getClientRects().length).slice(0, 400)) {
+      const t = (b.innerText || '').trim();
+      const w = /^(order|add|start|checkout|continue|view|order now|order online|add to (order|cart|bag))/i.test(t) ? 3 : 1;
+      vote(rgb(getComputedStyle(b).backgroundColor), w);
+    }
+    for (const h of document.querySelectorAll('header,nav,[class*=header],[class*=navbar]')) if (h.getClientRects().length) vote(rgb(getComputedStyle(h).backgroundColor), 2);
+    for (const h of [...document.querySelectorAll('h1,h2,h3,a')].slice(0, 200)) vote(rgb(getComputedStyle(h).color), 0.5);
+    // Ordering platforms' own default colors (Square blue, browser link blue…) are not the restaurant's brand.
+    for (const k of ['#3374ff', '#006aff', '#0070e0', '#0000ee', '#1a0dab', '#007bff', '#0d6efd']) votes.delete(k);
+    const primary = [...votes].sort((a, b) => b[1] - a[1])[0]?.[0] || null;
+    const GENERIC = /^(-apple-system|system-ui|blinkmacsystemfont|segoe ui|roboto|helvetica|helvetica neue|arial|sans-serif|serif|inherit|ui-sans-serif|times new roman|times)$/i;
+    const fam = el => (el ? getComputedStyle(el).fontFamily : '').split(',').map(f => f.trim().replace(/^["']|["']$/g, '')).find(f => f && !GENERIC.test(f)) || null;
+    const font = fam(document.querySelector('h1,h2,h3')) || fam(document.querySelector('[class*=name],[class*=title]')) || null;
+    return { brandColor: primary, brandFont: font && font.length < 40 ? font : null };
+  }
+  return { title: document.title, items, address, notes, ...brandImagesInPage(), ...brandThemeInPage() };
 }
 
 
@@ -527,7 +552,7 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
         for (let i = 0; i < 25; i++) { await page.evaluate(() => window.scrollBy(0, 1600)); await sleep(300); }
         const d2 = await page.evaluate(extractInPage);
         step({ action: 'extract_menu', url: page.url(), target: 'Items read from the linked ordering page', detail: { items: d2.items.length } });
-        if (d2.items.length > data.items.length) data = { ...d2, address: d2.address || data.address, logo: d2.logo || data.logo, ogImage: d2.ogImage || data.ogImage };
+        if (d2.items.length > data.items.length) data = { ...d2, address: d2.address || data.address, logo: d2.logo || data.logo, ogImage: d2.ogImage || data.ogImage, brandColor: d2.brandColor || data.brandColor, brandFont: d2.brandFont || data.brandFont };
       }
     }
     // Many ordering widgets (Popmenu, Toast, ...) load the menu inside an embedded frame.
@@ -603,7 +628,7 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
   if (!noGroups && unread > 0) notes.push(`${unread} item(s) could not be opened to read options; they are offered without choices.`);
   const menu = {
     currency: 'USD',
-    restaurant: { logo_url: data.logo || undefined, image_url: data.ogImage && !/logo/i.test(data.ogImage) ? data.ogImage : undefined },
+    restaurant: { brand_color: data.brandColor || undefined, brand_font: data.brandFont || undefined, logo_url: data.logo || undefined, image_url: data.ogImage && !/logo/i.test(data.ogImage) ? data.ogImage : undefined },
     categories: [...categories].slice(0, 40).map(([name, items]) => ({ name: name.slice(0, 60), items })),
   };
   // Quality gate: a real menu has a reasonable number of distinct, named, priced items.

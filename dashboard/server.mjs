@@ -8,7 +8,7 @@ import { neon } from '@neondatabase/serverless';
 import { requestMenuRefresh, sweepMenuRefreshes, checkOrderingUrl, abandonInterruptedRefreshes, verifyAddress } from '../api/_menus.js';
 import { ACTIVE, sweepOrders, placeOrder, adminRelease, confirmAndCapture, log } from '../api/_orders.js';
 import { reconcile, onSite } from '../api/_audit.js';
-import { startDiscovery, discoveryStatus, addCandidate } from '../api/_discover.js';
+import { startDiscovery, discoveryStatus, addCandidate, findOrdering } from '../api/_discover.js';
 import { isLive, paymentsStatus, menuWebhook, orderingWebhook, markup } from '../api/_mode.js';
 
 if (!process.env.DATABASE_URL) {
@@ -288,18 +288,31 @@ async function management(req, url) {
   if (p === '/api/restaurants' && req.method === 'POST') {
     const { errors, v } = cleanRestaurant(await readBody(req));
     if (errors.length) return [400, { error: errors.join('. ') }];
-    const [row] = await sql`INSERT INTO restaurants (idx, name, address, ordering_url, website)
-      VALUES ((SELECT coalesce(max(idx), -1) + 1 FROM restaurants), ${v.name}, ${v.address}, ${v.ordering_url}, ${v.website}) RETURNING idx`;
-    const refresh = v.ordering_url ? await requestMenuRefresh(row.idx) : null;
-    return [200, { idx: row.idx, refresh }];
+    // Only a website given? Find the restaurant's own online-ordering page on it.
+    let found = null;
+    if (!v.ordering_url && v.website) {
+      found = await findOrdering({ name: v.name, website: v.website }, async () => {}).catch(() => null);
+      if (found?.ordering_url && !checkOrderingUrl(found.ordering_url)) v.ordering_url = found.ordering_url;
+    }
+    const [row] = await sql`INSERT INTO restaurants (idx, name, address, ordering_url, website, source)
+      VALUES ((SELECT coalesce(max(idx), -1) + 1 FROM restaurants WHERE idx < 900), ${v.name}, ${v.address}, ${v.ordering_url}, ${v.website}, 'manual') RETURNING idx`;
+    // Every new restaurant gets its full ordering flow read straight away: menu, prices, photos, address,
+    // customizations (defaults, rules, add-on prices), logo and brand look.
+    const refresh = v.ordering_url ? await requestMenuRefresh(row.idx) : { ok: false, error: found?.note || 'No online ordering found on that website' };
+    return [200, { idx: row.idx, ordering_url: v.ordering_url, refresh }];
   }
   m = p.match(/^\/api\/restaurants\/(\d+)$/);
   if (m && req.method === 'PUT') {
     const { errors, v } = cleanRestaurant(await readBody(req));
     if (errors.length) return [400, { error: errors.join('. ') }];
+    const [before] = await sql`SELECT ordering_url, website FROM restaurants WHERE idx = ${+m[1]}`;
     const [row] = await sql`UPDATE restaurants SET name = ${v.name}, address = ${v.address}, ordering_url = ${v.ordering_url}, website = ${v.website}, updated_at = now()
       WHERE idx = ${+m[1]} RETURNING idx`;
-    return row ? [200, row] : [404, { error: 'not found' }];
+    if (!row) return [404, { error: 'not found' }];
+    // A new ordering link or website means a new ordering flow: read it again automatically.
+    const changed = before && (before.ordering_url !== v.ordering_url || before.website !== v.website);
+    const refresh = changed && v.ordering_url ? await requestMenuRefresh(row.idx) : null;
+    return [200, { ...row, refresh }];
   }
   m = p.match(/^\/api\/restaurants\/(\d+)\/refresh$/);
   if (m && req.method === 'POST') return [200, await requestMenuRefresh(+m[1])];
@@ -385,3 +398,28 @@ http.createServer(async (req, res) => {
     res.writeHead(500, { 'Content-Type': 'application/json' }).end(JSON.stringify({ error: e.message }));
   }
 }).listen(PORT, '127.0.0.1', () => console.log(`Ordering board dashboard: http://localhost:${PORT}`));
+
+// Keeps every kiosk menu current without anyone asking: each morning (AUTO_REFRESH_HOUR, default 5 AM local time)
+// all restaurants shown on an active kiosk are re-read in full, and any restaurant whose menu was never read
+// (or is older than 2 days) is read as soon as the dashboard notices.
+const AUTO_HOUR = Number.isFinite(Number(process.env.AUTO_REFRESH_HOUR)) ? Number(process.env.AUTO_REFRESH_HOUR) : 5;
+let lastDaily = null;
+async function autoRefresh() {
+  try {
+    const now = new Date(), today = now.toDateString();
+    const shown = await sql`SELECT DISTINCT (x->>'r')::int AS idx FROM locations l, jsonb_array_elements(l.restaurants) x WHERE l.active`;
+    // Never retry a failed read within 24 h (e.g. a site behind a bot check), so nothing is hammered.
+    const rows = await sql`SELECT idx, name, ordering_url, menu_published_at, refresh_status FROM restaurants WHERE ordering_url IS NOT NULL
+      AND refresh_status NOT IN ('refreshing', 'queued') AND NOT (refresh_status = 'error' AND refresh_requested_at > now() - interval '24 hours')`;
+    const onKiosk = new Set(shown.map(s => s.idx));
+    const due = rows.filter(r => !r.menu_published_at || r.menu_published_at < new Date(Date.now() - 2 * 864e5)
+      || (now.getHours() === AUTO_HOUR && lastDaily !== today && onKiosk.has(r.idx) && r.menu_published_at < new Date(Date.now() - 12 * 3600e3)));
+    if (now.getHours() === AUTO_HOUR) lastDaily = today;
+    for (const r of due) {
+      const out = await requestMenuRefresh(r.idx).catch(e => ({ error: e.message }));
+      console.log(`[auto-refresh] ${r.name}: ${out.pending ? 'queued' : out.error || 'done'}`);
+    }
+  } catch (e) { console.error('[auto-refresh]', e.message); }
+}
+setTimeout(autoRefresh, 60_000);
+setInterval(autoRefresh, 10 * 60_000);
