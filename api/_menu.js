@@ -78,7 +78,8 @@ export function priceWith({ R, getGroups, itemKind, kioskPrice, TAX_RATE, ASAP_F
     }
     groups.forEach((g, gi) => {
       const n = picked.get(gi)?.length || 0;
-      if (g.required && !n) throw new Error(`Choose ${g.name.toLowerCase()} for ${it[0]}`);
+      const min = g.min ?? (g.required ? 1 : 0);
+      if (n < min) throw new Error(min > 1 ? `Choose at least ${min} for ${g.name} on ${it[0]}` : `Choose ${g.name.toLowerCase()} for ${it[0]}`);
       if (!g.multi && n > 1) throw new Error(`Only one ${g.name.toLowerCase()} allowed`);
       if (g.max && n > g.max) throw new Error(`Up to ${g.max} ${g.name.toLowerCase()} allowed`);
     });

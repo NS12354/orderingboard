@@ -8,7 +8,7 @@ import { sign } from './_sign.js';
 import { startRun, finishRun, recordSteps, cleanSteps } from './_audit.js';
 
 const KINDS = new Set(['entree', 'side', 'drink', 'dessert', 'other']);
-const REFRESH_TIMEOUT_MIN = 15;
+const REFRESH_TIMEOUT_MIN = 30;
 // Marketplace apps forbid automated ordering; menus/orders must come from the restaurant's own ordering site.
 const MARKETPLACES = /(^|\.)(ubereats\.com|uber\.com|doordash\.com|grubhub\.com|postmates\.com|seamless\.com)$/i;
 
@@ -74,8 +74,13 @@ export function validateMenu(data, existing = {}) {
         });
         const max = gr.max_select ?? 1;
         if (!Number.isInteger(max) || max < 1 || max > gr.options.length) err(`${gw}.max_select must be 1–${gr.options.length}`);
-        if (gr.required && !opts.length && it.available) err(`${gw} is required but has no available options`);
-        if (opts.length) g.push({ name: gr.name.trim(), required: !!gr.required, max: Math.min(max, opts.length), options: opts });
+        const min = gr.min_select ?? (gr.required ? 1 : 0);
+        if (!Number.isInteger(min) || min < 0 || min > max) err(`${gw}.min_select must be 0–max_select`);
+        if (min > 0 && opts.length < min && it.available) err(`${gw} needs ${min} choice(s) but has only ${opts.length} available`);
+        if (opts.length) {
+          const cap = Math.min(max, opts.length);
+          g.push({ name: gr.name.trim(), required: min > 0, min: Math.min(min, cap), max: cap, options: opts });
+        }
       });
       if (it.available === true) {
         shown++;
@@ -88,13 +93,17 @@ export function validateMenu(data, existing = {}) {
   if (!items.length) err('Menu has no available items');
   if (errors.length) return { errors };
 
-  const entrees = items.map((x, j) => (x[5].k === 'entree' ? j : -1)).filter(j => j >= 0);
-  const featured = (entrees.length >= 4 ? entrees : items.map((_, j) => j)).slice(0, 4);
+  // Featured: entrées with a real photo first, so the kiosk card shows an actual dish from this restaurant.
+  const idxs = items.map((_, j) => j);
+  const rank = j => (items[j][5].k === 'entree' ? 0 : 2) + (items[j][4] ? 0 : 1);
+  const featured = [...idxs].sort((a, b) => rank(a) - rank(b) || a - b).slice(0, 4);
+  const dish = items[featured[0]];
   const menu = {
     name: existing.name, type: info.cuisine || existing.type || 'Restaurant',
-    img: existing.img || 'lobby', imgUrl: info.image_url || existing.imgUrl || (existing.img ? null : (items.find(x => x[5].k === 'entree' && x[4]) || items.find(x => x[4]) || [])[4] || null),
+    img: existing.img && existing.img !== 'lobby' ? existing.img : 'lobby',
+    imgUrl: info.image_url || (dish && dish[4]) || null, // a photo of the featured dish
     time: existing.time || '', rating: existing.rating || '', ratings: existing.ratings || '',
-    address: existing.address || '', desc: info.description || existing.desc || '',
+    address: existing.address || '', lat: existing.lat ?? null, lon: existing.lon ?? null, desc: info.description || existing.desc || '',
     categories: ['Featured items', 'All items', ...cats], items, featured, source: existing.source || '',
   };
   const version = createHash('sha256').update(JSON.stringify(menu)).digest('hex').slice(0, 12);
@@ -114,7 +123,7 @@ export async function publishMenu(idx, requestId, data) {
   if (!row) return { ok: false, error: 'Unknown restaurant' };
   if (requestId && row.refresh_request_id !== requestId) return { ok: false, error: 'Stale or unknown request_id', stale: true };
   const existing = { ...(await staticInfo(idx)), ...(row.menu ? { img: row.menu.img, imgUrl: row.menu.imgUrl, time: row.menu.time, rating: row.menu.rating, ratings: row.menu.ratings } : {}),
-                     name: row.name, address: row.address || undefined, source: row.ordering_url || undefined };
+                     name: row.name, address: row.address || undefined, lat: row.lat, lon: row.lon, source: row.ordering_url || undefined };
   const v = validateMenu(data, existing);
   if (v.errors) {
     const msg = 'Menu rejected: ' + v.errors.join('; ');
@@ -136,7 +145,7 @@ async function fail(idx, msg, requestId) {
 
 // Called by the admin dashboard. Sync responses are published immediately; a 202 means the workflow will
 // call /api/menu-callback later with the same request_id.
-export async function requestMenuRefresh(idx) {
+export async function requestMenuRefresh(idx, opts = {}) {
   const hook = menuWebhook();
   const [row] = await sql`SELECT r.*, (SELECT json_agg(json_build_object('id', l.id, 'name', l.name, 'address', l.address, 'timezone', l.timezone))
                                        FROM locations l WHERE l.restaurants @> ${JSON.stringify([{ r: idx }])}::jsonb) AS kiosk_locations
@@ -168,16 +177,11 @@ export async function requestMenuRefresh(idx) {
     callback_url: `${SITE()}/api/menu-callback`,
   });
   if (builtIn) {
-    let out;
-    try {
-      const { readMenu } = await import('./_menureader.js');
-      out = await readMenu({ orderingUrl: row.ordering_url, website: row.website });
-    } catch (e) {
-      return fail(idx, `Menu reader could not read ${row.ordering_url}: ${e.message}. Previous menu kept.`, requestId);
-    }
-    await saveMenuSteps(requestId, out.steps);
-    const pub = await publishMenu(idx, requestId, out.menu);
-    return pub.ok ? { ...pub, notes: out.notes } : pub;
+    // Reading every item's options takes minutes, so it runs in the background; the dashboard shows progress.
+    const job = runReader(idx, requestId, row);
+    if (opts.wait) return job;
+    job.catch(e => console.error('menu reader', idx, e.message));
+    return { ok: true, pending: true, request_id: requestId, message: 'Reading the menu and every item’s options. This takes a few minutes.' };
   }
   let res, data;
   try {
@@ -210,4 +214,64 @@ export async function saveMenuSteps(requestId, steps) {
   const [run] = await sql`SELECT 1 FROM agent_runs WHERE run_kind = 'menu' AND run_ref = ${requestId}`;
   if (!run) return { error: 'Unknown request_id' };
   return { recorded: await recordSteps('menu', requestId, 1, c.steps) };
+}
+
+async function runReader(idx, requestId, row) {
+  let out;
+  const progress = (done, total) => sql`UPDATE restaurants SET refresh_progress = ${`Reading options: ${done} of ${total} items`}
+                                        WHERE idx = ${idx} AND refresh_request_id = ${requestId}`.catch(() => {});
+  try {
+    await sql`UPDATE restaurants SET refresh_progress = 'Opening the ordering page' WHERE idx = ${idx}`;
+    const { readMenu } = await import('./_menureader.js');
+    out = await readMenu({ orderingUrl: row.ordering_url, website: row.website, onProgress: progress });
+  } catch (e) {
+    await sql`UPDATE restaurants SET refresh_progress = NULL WHERE idx = ${idx}`;
+    return fail(idx, `Menu reader could not read ${row.ordering_url}: ${e.message}. Previous menu kept.`, requestId);
+  }
+  await saveMenuSteps(requestId, out.steps);
+  // Use the restaurant's real address from its own ordering page, confirmed on the map. If the page doesn't show a
+  // street address, look the restaurant up by name near what we know (e.g. "sweetgreen, Mission Rock").
+  if (!out.address && !/\d/.test(row.address || '')) out.address = await findAddressByName(row.name, row.address).catch(() => null);
+  if (out.address) {
+    const geo = await verifyAddress(out.address).catch(() => null);
+    if (geo) await sql`UPDATE restaurants SET address = ${out.address}, lat = ${geo.lat}, lon = ${geo.lon} WHERE idx = ${idx}`;
+    await recordSteps('menu', requestId, 1, [{ seq: out.steps.length + 1, step_ts: new Date().toISOString(), action: 'fetch', url: null, host: null,
+      target: geo ? 'Address confirmed on the map: ' + out.address : 'Address found but not confirmed on the map: ' + out.address,
+      item_id: null, item_name: null, modifier: null, quantity: null, result: geo ? 'ok' : 'error', screenshot_url: null, detail: geo }]);
+  }
+  const pub = await publishMenu(idx, requestId, out.menu);
+  await sql`UPDATE restaurants SET refresh_progress = ${pub.ok ? out.notes.join(' ') : null} WHERE idx = ${idx}`;
+  return pub.ok ? { ...pub, notes: out.notes } : pub;
+}
+
+// A refresh that was running when the dashboard stopped can't finish: mark it so it can be run again.
+export async function abandonInterruptedRefreshes() {
+  await sql`UPDATE restaurants SET refresh_status = 'error', refresh_progress = NULL,
+              refresh_error = 'Interrupted because the dashboard restarted. Previous menu kept; refresh again.'
+            WHERE refresh_status = 'refreshing'`;
+}
+
+// Confirms a street address is a real place (OpenStreetMap Nominatim, 1 request per second as its policy asks).
+export async function verifyAddress(address) {
+  const { politeWait, noteResponse } = await import('./_polite.js');
+  const u = 'https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=' + encodeURIComponent(address);
+  await politeWait(u, 1100);
+  const r = await fetch(u, { signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'orderingboard-discovery/1.0 (lobby kiosk restaurant finder)' } });
+  noteResponse(u, r.status, r.headers.get('retry-after'));
+  const hit = r.ok ? (await r.json())[0] : null;
+  return hit ? { lat: +hit.lat, lon: +hit.lon, place: hit.display_name } : null;
+}
+
+// Finds a restaurant's street address by name on OpenStreetMap (e.g. "sweetgreen" + "Mission Rock, San Francisco").
+export async function findAddressByName(name, hint) {
+  const { politeWait } = await import('./_polite.js');
+  const q = [name, hint].filter(Boolean).join(', ');
+  const u = 'https://nominatim.openstreetmap.org/search?format=json&addressdetails=1&limit=3&countrycodes=us&q=' + encodeURIComponent(q);
+  await politeWait(u, 1100);
+  const r = await fetch(u, { signal: AbortSignal.timeout(10000), headers: { 'User-Agent': 'orderingboard-discovery/1.0 (lobby kiosk restaurant finder)' } });
+  if (!r.ok) return null;
+  const hit = (await r.json()).find(h => h.address?.house_number && h.address?.road && /restaurant|fast_food|cafe|food/.test(h.type + ' ' + h.class));
+  if (!hit) return null;
+  const a = hit.address;
+  return `${a.house_number} ${a.road}, ${a.city || a.town || a.village || ''}, ${a['ISO3166-2-lvl4']?.split('-')[1] || a.state || ''} ${a.postcode || ''}`.replace(/\s+,/g, ',').replace(/\s+/g, ' ').trim();
 }

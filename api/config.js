@@ -28,7 +28,7 @@ export default async function handler(req, res) {
     menus_version: menusVersion(await publishedMenus()),
     location: loc && {
       id: loc.id, slug: loc.slug, name: loc.name, brand: loc.brand, address: loc.address,
-      timezone: loc.timezone, cutoff_min: loc.cutoff_min, fulfillment: loc.fulfillment || 'drops', restaurants: loc.restaurants, active: loc.active,
+      timezone: loc.timezone, cutoff_min: loc.cutoff_min, lat: loc.lat, lon: loc.lon, fulfillment: loc.fulfillment || 'drops', restaurants: loc.restaurants, active: loc.active,
       updated_at: loc.updated_at,
     },
   });

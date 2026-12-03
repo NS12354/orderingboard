@@ -5,7 +5,7 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { neon } from '@neondatabase/serverless';
-import { requestMenuRefresh, sweepMenuRefreshes, checkOrderingUrl } from '../api/_menus.js';
+import { requestMenuRefresh, sweepMenuRefreshes, checkOrderingUrl, abandonInterruptedRefreshes } from '../api/_menus.js';
 import { ACTIVE, sweepOrders, placeOrder, adminRelease, confirmAndCapture, log } from '../api/_orders.js';
 import { reconcile, onSite } from '../api/_audit.js';
 import { discover, addCandidate } from '../api/_discover.js';
@@ -159,7 +159,7 @@ function cleanRestaurant(b) {
 }
 async function restaurantsList() {
   await sweepMenuRefreshes();
-  return sql`SELECT idx, name, address, ordering_url, website, menu_version, menu_published_at, refresh_status, refresh_error, refresh_requested_at,
+  return sql`SELECT idx, name, address, ordering_url, website, menu_version, menu_published_at, refresh_status, refresh_error, refresh_requested_at, refresh_progress,
                     jsonb_array_length(coalesce(menu->'items', '[]'::jsonb)) AS item_count,
                     (SELECT count(*)::int FROM jsonb_array_elements(coalesce(menu->'items', '[]'::jsonb)) x WHERE x->5->>'k' = 'entree') AS entree_count
              FROM restaurants ORDER BY idx`;
@@ -333,6 +333,8 @@ async function management(req, url) {
   }
   return null;
 }
+
+await abandonInterruptedRefreshes().catch(e => console.error(e.message));
 
 http.createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
