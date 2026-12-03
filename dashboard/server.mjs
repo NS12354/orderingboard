@@ -8,7 +8,7 @@ import { neon } from '@neondatabase/serverless';
 import { requestMenuRefresh, sweepMenuRefreshes, checkOrderingUrl, abandonInterruptedRefreshes, verifyAddress } from '../api/_menus.js';
 import { ACTIVE, sweepOrders, placeOrder, adminRelease, confirmAndCapture, log } from '../api/_orders.js';
 import { reconcile, onSite } from '../api/_audit.js';
-import { discover, addCandidate } from '../api/_discover.js';
+import { startDiscovery, discoveryStatus, addCandidate } from '../api/_discover.js';
 import { isLive, paymentsStatus, menuWebhook, orderingWebhook, markup } from '../api/_mode.js';
 
 if (!process.env.DATABASE_URL) {
@@ -307,10 +307,18 @@ async function management(req, url) {
   if (p === '/api/discover' && req.method === 'POST') {
     const b = await readBody(req);
     const loc = Number.parseInt(b.location_id, 10);
-    const radius = Math.min(5000, Math.max(200, Math.round(Number(b.radius_m) || 1500)));
-    const limit = Math.min(60, Math.max(1, Math.round(Number(b.limit) || 25)));
-    const autoAdd = Math.min(10, Math.max(0, Math.round(Number(b.auto_add) || 0)));
-    try { return [200, await discover(loc, { radius, limit, autoAdd })]; } catch (e) { return [400, { error: e.message }]; }
+    const miles = Number(b.radius_mi);
+    if (!Number.isFinite(miles) || miles < 0.05 || miles > 5) return [400, { error: 'Radius must be between 0.05 and 5 miles' }];
+    const radius = Math.round(miles * 1609.344);
+    const limit = Math.min(150, Math.max(1, Math.round(Number(b.limit) || 100)));
+    const mode = ['all', 'closest', 'none'].includes(b.mode) ? b.mode : 'all';
+    const addCount = Math.min(50, Math.max(1, Math.round(Number(b.add_count) || 5)));
+    try { return [200, await startDiscovery(loc, { radius, limit, mode, addCount, showOnKiosk: b.show_on_kiosk === true })]; }
+    catch (e) { return [400, { error: e.message }]; }
+  }
+  if (p === '/api/discover/status' && req.method === 'GET') {
+    const loc = Number.parseInt(url.searchParams.get('loc'), 10);
+    return [200, { run: Number.isInteger(loc) ? await discoveryStatus(loc) : null }];
   }
   if (p === '/api/candidates' && req.method === 'GET') {
     const loc = Number.parseInt(url.searchParams.get('loc'), 10);

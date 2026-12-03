@@ -122,7 +122,7 @@ export async function publishMenu(idx, requestId, data) {
   const [row] = await sql`SELECT * FROM restaurants WHERE idx = ${idx}`;
   if (!row) return { ok: false, error: 'Unknown restaurant' };
   if (requestId && row.refresh_request_id !== requestId) return { ok: false, error: 'Stale or unknown request_id', stale: true };
-  const existing = { ...(await staticInfo(idx)), ...(row.menu ? { img: row.menu.img, imgUrl: row.menu.imgUrl, time: row.menu.time, rating: row.menu.rating, ratings: row.menu.ratings } : {}),
+  const existing = { ...(await staticInfo(idx)), ...(row.cuisine ? { type: row.cuisine.replace(/\b\w/g, ch => ch.toUpperCase()) } : {}), ...(row.menu ? { img: row.menu.img, imgUrl: row.menu.imgUrl, time: row.menu.time, rating: row.menu.rating, ratings: row.menu.ratings } : {}),
                      name: row.name, address: row.address || undefined, lat: row.lat, lon: row.lon, source: row.ordering_url || undefined };
   const v = validateMenu(data, existing);
   if (v.errors) {
@@ -241,6 +241,15 @@ async function runReader(idx, requestId, row) {
     if (!geo && zip) geo = await verifyAddress(`${row.name}, ${zip}`).catch(() => null);
     if (!geo) geo = await verifyAddress(noNum).catch(() => null);
     if (geo && zip && !String(geo.place).includes(zip) && !String(geo.place).includes('San Francisco')) geo = null; // wrong area
+    // Branch check: the ordering page must be for THIS restaurant, not another branch of the same brand.
+    if (geo && Number.isFinite(row.lat) && Number.isFinite(row.lon)) {
+      const R = 6371e3, t = x => x * Math.PI / 180;
+      const d = 2 * R * Math.asin(Math.sqrt(Math.sin(t(geo.lat - row.lat) / 2) ** 2 + Math.cos(t(row.lat)) * Math.cos(t(geo.lat)) * Math.sin(t(geo.lon - row.lon) / 2) ** 2));
+      if (d > 1600) {
+        await sql`UPDATE restaurants SET refresh_progress = NULL WHERE idx = ${idx}`;
+        return fail(idx, `This ordering page is for another branch (${out.address}, ${(d / 1609.344).toFixed(1)} mi from this restaurant). Set the ordering link for this location. Previous menu kept.`, requestId);
+      }
+    }
     await sql`UPDATE restaurants SET address = ${out.address}, lat = ${geo?.lat ?? null}, lon = ${geo?.lon ?? null} WHERE idx = ${idx}`;
     await recordSteps('menu', requestId, 1, [{ seq: out.steps.length + 1, step_ts: new Date().toISOString(), action: 'fetch', url: null, host: null,
       target: geo ? 'Address confirmed on the map: ' + out.address : 'Address found but not confirmed on the map: ' + out.address,
@@ -248,7 +257,7 @@ async function runReader(idx, requestId, row) {
   }
   const pub = await publishMenu(idx, requestId, out.menu);
   await sql`UPDATE restaurants SET refresh_progress = ${pub.ok ? out.notes.join(' ') : null} WHERE idx = ${idx}`;
-  return pub.ok ? { ...pub, notes: out.notes } : pub;
+  return pub.ok ? { ...pub, notes: out.notes, stats: out.stats } : pub;
 }
 
 // A refresh that was running when the dashboard stopped can't finish: mark it so it can be run again.

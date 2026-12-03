@@ -316,7 +316,8 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
     noteResponse(orderingUrl, resp?.status(), resp?.headers()['retry-after']);
     if (resp && (resp.status() === 429 || resp.status() === 503)) throw new RateLimited(`The site is rate limiting us (HTTP ${resp.status()}); it will be left alone for a while`);
     // A bot check means the site doesn't want automated visitors: stop, don't retry around it.
-    if (await page.evaluate(() => /performing security verification|verify you are (not a bot|human)|checking your browser|captcha/i.test(document.body.innerText.slice(0, 2000)))) {
+    // Only a real challenge page counts (many normal sites mention "protected by reCAPTCHA" in their footer).
+    if (await page.evaluate(() => { const t = document.body.innerText; return t.length < 4000 && /performing security verification|verify you are (not a bot|human)|checking (if the site connection is secure|your browser)|just a moment\.\.\.|press (&|and) hold/i.test(t) && !/\$\s?\d+\.\d{2}/.test(t); }).catch(() => false)) {
       noteBlocked(orderingUrl);
       throw new Error('The site shows a bot check, so automated reading isn’t allowed there. Add this menu another way');
     }

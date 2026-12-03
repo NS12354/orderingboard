@@ -99,7 +99,8 @@ async function fromOsm(lat, lon, radius, audit) {
     const t = e.tags || {}, la = e.lat ?? e.center?.lat, lo = e.lon ?? e.center?.lon;
     const addr = [t['addr:housenumber'], t['addr:street']].filter(Boolean).join(' ') + (t['addr:city'] ? ', ' + t['addr:city'] : '');
     return { source: 'osm', source_id: e.type + '/' + e.id, name: t.name, cuisine: (t.cuisine || t.amenity || '').replace(/_/g, ' ').replace(/;/g, ', '),
-             address: addr.trim() || null, lat: la, lon: lo, website: t.website || t['contact:website'], order_hint: t['website:menu'] || t['order:url'] || null };
+             address: addr.trim() || null, lat: la, lon: lo, website: t.website || t['contact:website'], order_hint: t['website:menu'] || t['order:url'] || null,
+             phone: t.phone || t['contact:phone'] || null, opening_hours: t.opening_hours || null };
   }).filter(x => x.name && x.website && Number.isFinite(x.lat));
 }
 
@@ -107,13 +108,13 @@ async function fromGoogle(lat, lon, radius, audit) {
   const u = 'https://places.googleapis.com/v1/places:searchNearby';
   const r = await fetch(u, { method: 'POST', signal: AbortSignal.timeout(15000), headers: {
     'Content-Type': 'application/json', 'X-Goog-Api-Key': process.env.GOOGLE_PLACES_API_KEY,
-    'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.location,places.websiteUri,places.primaryTypeDisplayName' },
+    'X-Goog-FieldMask': 'places.id,places.displayName,places.formattedAddress,places.location,places.websiteUri,places.primaryTypeDisplayName,places.nationalPhoneNumber' },
     body: JSON.stringify({ includedTypes: ['restaurant'], maxResultCount: 20, rankPreference: 'DISTANCE',
                            locationRestriction: { circle: { center: { latitude: lat, longitude: lon }, radius } } }) });
   await audit('fetch', u, { target: 'Nearby restaurants (Google Places)', result: r.ok ? 'ok' : 'error', detail: { status: r.status } });
   if (!r.ok) throw new Error('Google Places search failed (HTTP ' + r.status + ')');
   return ((await r.json()).places || []).map(p => ({ source: 'google', source_id: p.id, name: p.displayName?.text, cuisine: p.primaryTypeDisplayName?.text || '',
-    address: p.formattedAddress, lat: p.location?.latitude, lon: p.location?.longitude, website: p.websiteUri })).filter(x => x.name && x.website);
+    address: p.formattedAddress, lat: p.location?.latitude, lon: p.location?.longitude, website: p.websiteUri, phone: p.nationalPhoneNumber || null })).filter(x => x.name && x.website);
 }
 
 // Finds an online-ordering link on the restaurant's own website.
@@ -137,6 +138,8 @@ export async function findOrdering(c, audit) {
     const h = hostOf(href), text = (m[4].replace(/<[^>]+>/g, ' ') + ' ' + aria).replace(/\s+/g, ' ').trim();
     if (new URL(href).pathname === '/' && h === fh) continue; // the site's own home page is never the ordering link
     if (MARKETPLACE.test(h)) { links.push({ href, marketplace: true }); continue; }
+    // Gift cards, catering, jobs, reservations and loyalty pages are never the ordering page.
+    if (/gift|e-?card|cater|career|jobs?\b|reserv|resy\.com|opentable|exploretock|events?\b|merch|loyalty|rewards|donat|franchis/i.test(href + ' ' + text)) continue;
     // A bare provider home page ("Powered by BentoBox") is an ad, not this restaurant's ordering page.
     const bareProvider = platformOf(h) && new URL(href).pathname.replace(/\/$/, '') === '' && (h.split('.').length <= 2 || h.startsWith('www.'));
     if (bareProvider) continue;
@@ -158,58 +161,131 @@ async function pool(items, n, fn) { const out = []; let i = 0; await Promise.all
 
 // Runs discovery for one location. autoAdd = how many of the closest restaurants with online ordering to add
 // automatically (each gets its menu pulled through the menu webhook).
-export async function discover(locationId, { radius = 1500, limit = 25, autoAdd = 0 } = {}) {
+const progress = (ref, info) => sql`UPDATE agent_runs SET check_result = coalesce(check_result, '{}'::jsonb) || ${JSON.stringify(info)}::jsonb
+                                    WHERE run_kind = 'discovery' AND run_ref = ${ref}`.catch(() => {});
+
+// Starts a background search: every restaurant within the radius that has online ordering on its own site is
+// added with its information, and its menu (with options) is read. Returns at once; follow it with discoveryStatus().
+//   mode 'all' = add every one with online ordering, 'closest' = add the closest `addCount`, 'none' = only list them
+//   showOnKiosk = put each restaurant on this location's kiosk once its menu has been read cleanly
+export async function startDiscovery(locationId, { radius = 1609, limit = 100, mode = 'all', addCount = 5, showOnKiosk = false } = {}) {
   const [loc] = await sql`SELECT * FROM locations WHERE id = ${locationId}`;
   if (!loc) throw new Error('Unknown location');
+  const [busy] = await sql`SELECT run_ref FROM agent_runs WHERE run_kind = 'discovery' AND restaurant = ${loc.id} AND status = 'running' AND started_at > now() - interval '6 hours'`;
+  if (busy) throw new Error('A search is already running for this location');
   const [recent] = await sql`SELECT started_at FROM agent_runs WHERE run_kind = 'discovery' AND restaurant = ${loc.id}
                              AND started_at > now() - make_interval(mins => ${DISCOVERY_COOLDOWN_MIN}) ORDER BY started_at DESC LIMIT 1`;
   if (recent) throw new Error(`A search for this location ran ${Math.max(1, Math.round((Date.now() - new Date(recent.started_at)) / 60000))} min ago. Wait ${DISCOVERY_COOLDOWN_MIN} minutes between searches.`);
   const ref = 'd' + randomUUID().replace(/-/g, '').slice(0, 16);
-  await sql`INSERT INTO agent_runs (run_kind, run_ref, attempt, restaurant, status) VALUES ('discovery', ${ref}, 1, ${loc.id}, 'running')`;
-  const audit = auditor(ref);
-  try {
-    const { lat, lon } = await geocode(loc, audit);
-    let found = process.env.GOOGLE_PLACES_API_KEY ? await fromGoogle(lat, lon, radius, audit) : await fromOsm(lat, lon, radius, audit);
-    const seen = new Set();
-    found = found.map(c => ({ ...c, distance_m: meters(lat, lon, c.lat, c.lon) })).sort((a, b) => a.distance_m - b.distance_m)
-      .filter(c => { const k = c.name.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, limit);
-    const checked = await pool(found, 4, async c => ({ ...c, ...(await findOrdering(c, audit)) }));
-    for (const c of checked) {
-      if (c.ordering_url && checkOrderingUrl(c.ordering_url)) Object.assign(c, { status: 'marketplace_only', ordering_url: null, note: checkOrderingUrl(c.ordering_url) });
-      await sql`
-        INSERT INTO restaurant_candidates (location_id, source, source_id, name, cuisine, address, lat, lon, distance_m, website, ordering_url, ordering_platform, status, note, run_ref, checked_at)
-        VALUES (${loc.id}, ${c.source}, ${c.source_id}, ${c.name}, ${c.cuisine || null}, ${c.address}, ${c.lat}, ${c.lon}, ${c.distance_m}, ${c.website},
-                ${c.ordering_url || null}, ${c.platform || null}, ${c.status}, ${c.note || null}, ${ref}, now())
-        ON CONFLICT (location_id, source, source_id) DO UPDATE SET name = EXCLUDED.name, cuisine = EXCLUDED.cuisine, address = EXCLUDED.address,
-          distance_m = EXCLUDED.distance_m, website = EXCLUDED.website, ordering_url = EXCLUDED.ordering_url, ordering_platform = EXCLUDED.ordering_platform,
-          status = CASE WHEN restaurant_candidates.status IN ('added', 'dismissed') THEN restaurant_candidates.status ELSE EXCLUDED.status END,
-          note = EXCLUDED.note, run_ref = EXCLUDED.run_ref, checked_at = now()`;
-    }
-    const added = [];
-    if (autoAdd > 0) {
-      const next = await sql`SELECT id FROM restaurant_candidates WHERE location_id = ${loc.id} AND status = 'found' ORDER BY distance_m LIMIT ${autoAdd}`;
-      for (const n of next) added.push(await addCandidate(n.id));
-    }
-    const summary = { found: checked.length, with_ordering: checked.filter(c => c.status === 'found').length, added: added.length };
-    await sql`UPDATE agent_runs SET status = 'done', finished_at = now(), check_result = ${JSON.stringify(summary)}::jsonb WHERE run_kind = 'discovery' AND run_ref = ${ref}`;
-    return { run_ref: ref, ...summary, added };
-  } catch (e) {
-    await sql`UPDATE agent_runs SET status = 'error', finished_at = now(), check_result = ${JSON.stringify({ error: e.message })}::jsonb WHERE run_kind = 'discovery' AND run_ref = ${ref}`;
-    throw e;
-  }
+  await sql`INSERT INTO agent_runs (run_kind, run_ref, attempt, restaurant, status, check_result)
+            VALUES ('discovery', ${ref}, 1, ${loc.id}, 'running', ${JSON.stringify({ stage: 'Finding restaurants on the map', radius_m: radius, mode, show_on_kiosk: showOnKiosk })}::jsonb)`;
+  runDiscovery(loc, ref, { radius, limit, mode, addCount, showOnKiosk }).catch(async e => {
+    await sql`UPDATE agent_runs SET status = 'error', finished_at = now(), check_result = coalesce(check_result, '{}'::jsonb) || ${JSON.stringify({ error: e.message, stage: 'Stopped' })}::jsonb
+              WHERE run_kind = 'discovery' AND run_ref = ${ref}`.catch(() => {});
+  });
+  return { run_ref: ref };
 }
 
-// Adds a discovered restaurant and pulls its menu from its ordering link.
-export async function addCandidate(id) {
+export async function discoveryStatus(locationId) {
+  const [r] = await sql`SELECT run_ref, status, started_at, finished_at, check_result FROM agent_runs
+                        WHERE run_kind = 'discovery' AND restaurant = ${locationId} ORDER BY started_at DESC LIMIT 1`;
+  return r || null;
+}
+
+async function runDiscovery(loc, ref, { radius, limit, mode, addCount, showOnKiosk }) {
+  const audit = auditor(ref);
+  const { lat, lon } = await geocode(loc, audit);
+  let found = process.env.GOOGLE_PLACES_API_KEY ? await fromGoogle(lat, lon, radius, audit) : await fromOsm(lat, lon, radius, audit);
+  const seen = new Set();
+  found = found.map(c => ({ ...c, distance_m: meters(lat, lon, c.lat, c.lon) })).filter(c => c.distance_m <= radius * 1.05)
+    .sort((a, b) => a.distance_m - b.distance_m)
+    .filter(c => { const k = c.name.toLowerCase(); if (seen.has(k)) return false; seen.add(k); return true; }).slice(0, limit);
+  await progress(ref, { stage: 'Checking websites for online ordering', found: found.length, checked: 0 });
+  let checkedN = 0;
+  const checked = await pool(found, 4, async c => {
+    const r = { ...c, ...(await findOrdering(c, audit)) };
+    if (++checkedN % 5 === 0) await progress(ref, { checked: checkedN });
+    return r;
+  });
+  for (const c of checked) {
+    if (c.ordering_url && checkOrderingUrl(c.ordering_url)) Object.assign(c, { status: 'marketplace_only', ordering_url: null, note: checkOrderingUrl(c.ordering_url) });
+    await sql`
+      INSERT INTO restaurant_candidates (location_id, source, source_id, name, cuisine, address, lat, lon, distance_m, website, ordering_url, ordering_platform, status, note, run_ref, checked_at, phone, opening_hours)
+      VALUES (${loc.id}, ${c.source}, ${c.source_id}, ${c.name}, ${c.cuisine || null}, ${c.address}, ${c.lat}, ${c.lon}, ${c.distance_m}, ${c.website},
+              ${c.ordering_url || null}, ${c.platform || null}, ${c.status}, ${c.note || null}, ${ref}, now(), ${c.phone || null}, ${c.opening_hours || null})
+      ON CONFLICT (location_id, source, source_id) DO UPDATE SET name = EXCLUDED.name, cuisine = EXCLUDED.cuisine, address = EXCLUDED.address,
+        distance_m = EXCLUDED.distance_m, website = EXCLUDED.website, ordering_url = EXCLUDED.ordering_url, ordering_platform = EXCLUDED.ordering_platform,
+        status = CASE WHEN restaurant_candidates.status IN ('added', 'dismissed') THEN restaurant_candidates.status ELSE EXCLUDED.status END,
+        note = EXCLUDED.note, run_ref = EXCLUDED.run_ref, checked_at = now(), phone = EXCLUDED.phone, opening_hours = EXCLUDED.opening_hours`;
+  }
+  const withOrdering = checked.filter(c => c.status === 'found').length;
+  const toAdd = mode === 'none' ? [] : await sql`
+    SELECT id FROM restaurant_candidates WHERE location_id = ${loc.id} AND run_ref = ${ref} AND status IN ('found', 'added')
+    ORDER BY distance_m LIMIT ${mode === 'all' ? 1000 : addCount}`;
+  await progress(ref, { stage: toAdd.length ? 'Reading menus' : 'Done', found: checked.length, with_ordering: withOrdering, to_add: toAdd.length, menus_done: 0, menus_ok: 0, on_kiosk: 0 });
+  let done = 0, okN = 0, kiosk = 0;
+  for (const t of toAdd) {
+    const r = await addCandidate(t.id, { wait: true, showOnKiosk, locationId: loc.id });
+    done++; if (r.menu_ok) okN++; if (r.on_kiosk) kiosk++;
+    await progress(ref, { menus_done: done, menus_ok: okN, on_kiosk: kiosk, current: r.name || null });
+  }
+  await sql`UPDATE agent_runs SET status = 'done', finished_at = now(),
+              check_result = coalesce(check_result, '{}'::jsonb) || ${JSON.stringify({ stage: 'Done', current: null })}::jsonb
+            WHERE run_kind = 'discovery' AND run_ref = ${ref}`;
+}
+
+// Same place already known? Match by ordering page, website, or the same name within ~150 m.
+async function existingRestaurant(c) {
+  const host = u => { try { return new URL(u).hostname.replace(/^www\./, '') + new URL(u).pathname.replace(/\/$/, ''); } catch { return null; } };
+  const rows = await sql`SELECT idx, name, ordering_url, website, lat, lon FROM restaurants`;
+  const n = x => String(x || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+  return rows.find(r => (c.ordering_url && host(r.ordering_url) === host(c.ordering_url))
+    || (c.website && r.website && host(r.website) === host(c.website))
+    || (n(r.name) === n(c.name) && (!Number.isFinite(r.lat) || meters(r.lat, r.lon, c.lat, c.lon) < 150))) || null;
+}
+
+// Adds a discovered restaurant (or links it to the one already known) with its information, then reads its menu.
+// With { wait: true } it waits for the menu; with showOnKiosk it then puts the restaurant on the location's kiosk,
+// but only if the menu was read cleanly (published, and options read or the site has none).
+export async function addCandidate(id, { wait = false, showOnKiosk = false, locationId = null } = {}) {
   const [c] = await sql`SELECT * FROM restaurant_candidates WHERE id = ${id}`;
   if (!c) return { error: 'Unknown candidate' };
-  if (c.restaurant_idx != null) return { idx: c.restaurant_idx, name: c.name, already: true };
   if (!c.ordering_url) return { error: 'No online ordering link for ' + c.name };
   const bad = checkOrderingUrl(c.ordering_url);
   if (bad) return { error: bad };
-  const [r] = await sql`INSERT INTO restaurants (idx, name, address, ordering_url, website, lat, lon, source)
-    VALUES ((SELECT coalesce(max(idx), -1) + 1 FROM restaurants), ${c.name}, ${c.address}, ${c.ordering_url}, ${c.website}, ${c.lat}, ${c.lon}, 'discovered') RETURNING idx`;
-  await sql`UPDATE restaurant_candidates SET status = 'added', restaurant_idx = ${r.idx} WHERE id = ${id}`;
-  const refresh = await requestMenuRefresh(r.idx);
-  return { idx: r.idx, name: c.name, menu: refresh.ok ? (refresh.pending ? 'requested' : 'published') : refresh.error };
+  let idx = c.restaurant_idx;
+  if (idx == null) {
+    const known = await existingRestaurant(c);
+    if (known) {
+      idx = known.idx;
+      // Links found by discovery are refreshed; links typed in by a person are kept.
+      await sql`UPDATE restaurants SET ordering_url = CASE WHEN source = 'discovered' THEN ${c.ordering_url} ELSE coalesce(ordering_url, ${c.ordering_url}) END, website = coalesce(website, ${c.website}),
+                  cuisine = coalesce(cuisine, ${c.cuisine}), phone = coalesce(phone, ${c.phone}), opening_hours = coalesce(opening_hours, ${c.opening_hours}),
+                  lat = coalesce(lat, ${c.lat}), lon = coalesce(lon, ${c.lon}) WHERE idx = ${idx}`;
+    } else {
+      const [r] = await sql`INSERT INTO restaurants (idx, name, address, ordering_url, website, lat, lon, source, cuisine, phone, opening_hours)
+        VALUES ((SELECT coalesce(max(idx), -1) + 1 FROM restaurants WHERE idx < 900), ${c.name}, ${c.address}, ${c.ordering_url}, ${c.website}, ${c.lat}, ${c.lon},
+                'discovered', ${c.cuisine}, ${c.phone}, ${c.opening_hours}) RETURNING idx`;
+      idx = r.idx;
+    }
+    await sql`UPDATE restaurant_candidates SET status = 'added', restaurant_idx = ${idx} WHERE id = ${id}`;
+  }
+  const [row] = await sql`SELECT menu_version, menu_published_at FROM restaurants WHERE idx = ${idx}`;
+  const fresh = row?.menu_version && row.menu_published_at > new Date(Date.now() - 12 * 3600e3);
+  const refresh = fresh ? { ok: true, cached: true } : await requestMenuRefresh(idx, { wait });
+  const menuOk = !!refresh.ok && !refresh.pending;
+  const clean = menuOk && (refresh.cached || !(refresh.notes || []).some(n => /could not be opened/.test(n)));
+  await sql`UPDATE restaurant_candidates SET menu_status = ${menuOk ? 'ok' : refresh.pending ? 'reading' : 'error'},
+              menu_note = ${(refresh.ok ? (refresh.cached ? 'Menu read in the last 12 hours' : (refresh.notes || []).join(' ')) : refresh.error || '').slice(0, 500) || null} WHERE id = ${id}`;
+  let onKiosk = false;
+  if (showOnKiosk && clean && locationId) {
+    const [l] = await sql`SELECT restaurants FROM locations WHERE id = ${locationId}`;
+    const list = l?.restaurants || [];
+    if (!list.some(x => x.r === idx)) {
+      const drops = list[0]?.drops || [];
+      await sql`UPDATE locations SET restaurants = ${JSON.stringify([...list, { r: idx, drops }])}::jsonb, updated_at = now() WHERE id = ${locationId}`;
+    }
+    onKiosk = true;
+  }
+  return { idx, name: c.name, menu: menuOk ? 'published' : refresh.pending ? 'requested' : refresh.error, menu_ok: menuOk, on_kiosk: onKiosk };
 }
