@@ -212,8 +212,12 @@ function readDialogInPage(itemName, wholePage) {
       const name = clean(l.replace(/^(Increase quantity of|Remove|Add) /i, '').replace(/\s*\(current quantity: \d+\)\s*$/i, ''));
       if (!groups.has(g)) groups.set(g, { name: g, min: 0, max: limits.get(norm(g)) || 1, options: [], builder: true });
       const grp = groups.get(g);
+      // The ingredient's own photo on its tile (in a larger size where the image host allows).
+      let tile = b; for (let k = 0; k < 6 && tile.parentElement && !tile.querySelector('img'); k++) tile = tile.parentElement;
+      const im = tile.querySelector('img'); const photo = im && /^https:/.test(im.currentSrc || im.src) ? (im.currentSrc || im.src).replace(/\bw_\d+\b/, 'w_400') : null;
       const ex = grp.options.find(o => o.name === name);
-      if (ex) { if (inc) { ex.checked = true; ex.needsPrice = false; } } else grp.options.push({ name, price: 0, available: !b.disabled, checked: inc, needsPrice: !inc });
+      if (ex) { if (inc) { ex.checked = true; ex.needsPrice = false; } if (!ex.img && photo) ex.img = photo; }
+      else grp.options.push({ name, price: 0, available: !b.disabled, checked: inc, needsPrice: !inc, img: photo });
     }
     const list = [...groups.values()].filter(g => g.options.length);
     if (list.length) return { groups: list.map(g => ({ ...g, max: Math.max(g.max, g.options.filter(o => o.checked).length, 1) })) };
@@ -284,6 +288,36 @@ function readDialogInPage(itemName, wholePage) {
   return { groups: out };
 }
 
+// Runs inside the page: a follow-up step after "Continue" (e.g. sweetgreen's dressing step): each question
+// heading followed by its choice buttons. The highlighted button is the default.
+function readStepInPage() {
+  const vis = e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
+  const clean = t => String(t || '').replace(/\s+/g, ' ').trim();
+  const lum = e => { const m = getComputedStyle(e).backgroundColor.match(/\d+/g); if (!m || (m[3] !== undefined && +m[3] === 0)) return 1; return (0.299 * m[0] + 0.587 * m[1] + 0.114 * m[2]) / 255; };
+  const heads = [...document.querySelectorAll('body *')].filter(e => vis(e) && e.children.length === 0 && !e.closest('button,[role=button]') && /[?:]\s*$/.test(clean(e.textContent)) && clean(e.textContent).length >= 6 && clean(e.textContent).length <= 80);
+  const btns = [...document.querySelectorAll('button,[role=button],[role=radio]')].filter(b => vis(b) && clean(b.innerText).length > 0 && clean(b.innerText).length < 40 && !/add to (bag|order|cart)|go back|nutrition|^more$|log in|rewards|^\$/i.test(clean(b.innerText) + ' ' + (b.getAttribute('aria-label') || '')));
+  const groups = [];
+  heads.forEach((h, i) => {
+    const next = heads[i + 1];
+    const mine = btns.filter(b => (h.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING) && (!next || (b.compareDocumentPosition(next) & Node.DOCUMENT_POSITION_FOLLOWING)));
+    if (mine.length < 2 || mine.length > 12) return;
+    const sel = mine.find(b => ['aria-pressed', 'aria-checked', 'aria-selected'].some(a => b.getAttribute(a) === 'true'));
+    const darkest = [...mine].sort((a, b) => lum(a) - lum(b))[0];
+    const def = sel || (lum(darkest) < 0.6 && mine.filter(b => lum(b) < 0.6).length === 1 ? darkest : null);
+    let name = clean(h.textContent).replace(/[:]\s*$/, '');
+    let opts = mine.map(b => ({ name: clean(b.innerText), price: 0, available: !b.disabled, checked: b === def, needsPrice: b !== def, label: b.getAttribute('aria-label') || clean(b.innerText) }));
+    if (/portion/i.test(name)) {
+      // Portions are asked per dressing; offer one clean choice (1, 2 or 3 portions) that staff apply to the dressing(s).
+      name = 'Dressing portions';
+      const seenN = new Set();
+      opts = opts.filter(o => /^\d+ portions?$/i.test(o.name) && !seenN.has(o.name) && seenN.add(o.name));
+      opts.forEach(o => { o.checked = /^1 portion$/i.test(o.name); o.needsPrice = !o.checked; });
+    }
+    if (opts.length >= 2) groups.push({ name, min: 1, max: 1, step: true, options: opts });
+  });
+  return groups;
+}
+
 // Reads the item's running total (the "Add to order $18.50" / "Continue $15.95" button).
 function readTotalInPage() {
   const b = [...document.querySelectorAll('button,[role=button]')].filter(e => e.getClientRects().length)
@@ -309,6 +343,12 @@ async function measurePrices(page, groups, cache) {
         await sleep(350);
         const t = await total(); if (t != null) delta = Math.round((t - base) * 100) / 100;
         await page.evaluate((v, old) => { const s = [...document.querySelectorAll('select')].find(x => [...x.options].some(o => o.value === v)); if (s) { s.value = old ?? ''; s.dispatchEvent(new Event('change', { bubbles: true })); } }, o.value, before).catch(() => {});
+      } else if (g.step) {
+        const click = l => page.evaluate(l => { const b = [...document.querySelectorAll('button,[role=button],[role=radio]')].find(x => (x.getAttribute('aria-label') || x.innerText.replace(/\s+/g, ' ').trim()) === l); if (b) b.click(); return !!b; }, l).catch(() => false);
+        if (!(await click(o.label))) continue;
+        await sleep(400);
+        const t = await total(); if (t != null) delta = Math.round((t - base) * 100) / 100;
+        const d = g.options.find(x => x.checked); if (d) { await click(d.label); await sleep(300); }
       } else if (g.builder) {
         const ok = await page.evaluate(n => { const b = [...document.querySelectorAll('button,[role=button]')].find(x => x.getAttribute('aria-label') === 'Add ' + n); if (!b || b.disabled) return false; b.click(); return true; }, o.name).catch(() => false);
         if (!ok) continue;
@@ -418,6 +458,15 @@ async function readAllOptions(page, cards, step, onProgress) {
     }
     if (process.env.MENU_DEBUG) console.error('[reader]', it.name, '| url', page.url().slice(0, 80), '| item page', onItemPage, '| groups', r ? r.groups.map(g => g.name + ':' + g.options.length).join(', ') : 'none');
     if (r && r.groups.some(g => g.options.some(o => o.needsPrice))) await measurePrices(page, r.groups, priceCache);
+    // Ingredient builders continue to a second step (e.g. dressing on the side / mixed in, portions): read it too.
+    if (r && onItemPage && r.groups.some(g => g.builder)) {
+      const went = await page.evaluate(() => { const b = [...document.querySelectorAll('button,[role=button]')].find(e => e.getClientRects().length && /^continue\b/i.test(e.innerText.trim())); if (b) { b.click(); return true; } return false; }).catch(() => false);
+      if (went) {
+        await sleep(2500);
+        const extra = await page.evaluate(readStepInPage).catch(() => []);
+        if (extra.length) { await measurePrices(page, extra, priceCache); r.groups.push(...extra); }
+      }
+    }
     if (r) { out.set(it.card, r.groups); misses = 0; emptyRun = r.groups.length ? 0 : emptyRun + 1; } else misses++;
     if (onItemPage) await page.goBack({ waitUntil: 'networkidle2', timeout: 30000 }).catch(() => {});
     else await closeDialog(page);
@@ -608,7 +657,7 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
       : [];
     const groups = [...noteGroups, ...(optionMap.get(it.card) || [])].slice(0, 15).map(g => ({
       name: (g.name.length > 40 && g.name.includes('(') ? g.name.slice(0, g.name.indexOf('(')).trim() : g.name).slice(0, 60), required: g.min > 0, min_select: g.min, max_select: g.max,
-      options: g.options.slice(0, 40).map(o => ({ name: o.name, price: Math.min(o.price, 100), available: o.available, ...(o.checked ? { default: true } : {}) })),
+      options: g.options.slice(0, 40).map(o => ({ name: o.name, price: Math.min(o.price, 100), available: o.available, ...(o.checked ? { default: true } : {}), ...(o.img ? { image_url: o.img } : {}) })),
     })).filter(g => g.options.some(o => o.available) || !g.required);
     if (groups.length) withOptions++;
     const cat = /^(featured items|all items)$/i.test(it.category.trim()) ? 'Popular' : it.category; // names the kiosk reserves

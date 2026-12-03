@@ -74,7 +74,8 @@ export function validateMenu(data, existing = {}) {
           if (!isStr(o?.name, 80)) return err(`${gw}.options[${oi}].name is missing`);
           if (!isPrice(o.price ?? 0, 100)) return err(`${gw}.options[${oi}].price must be 0–100`);
           // A pre-selected (default) option is part of the item's price, so it never adds to the price.
-          if (o.available !== false) opts.push(o.default === true ? { name: o.name.trim(), price: 0, d: 1 } : { name: o.name.trim(), price: o.price ?? 0 });
+          const pic = typeof o.image_url === 'string' && /^https:\/\/\S+$/.test(o.image_url) && o.image_url.length < 500 ? { i: o.image_url } : {}; // the option's own photo (e.g. ingredient tiles)
+          if (o.available !== false) opts.push(o.default === true ? { name: o.name.trim(), price: 0, d: 1, ...pic } : { name: o.name.trim(), price: o.price ?? 0, ...pic });
         });
         const max = gr.max_select ?? 1;
         if (!Number.isInteger(max) || max < 1 || max > gr.options.length) err(`${gw}.max_select must be 1–${gr.options.length}`);

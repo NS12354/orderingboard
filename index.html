@@ -44,5 +44,22 @@ body.themed .plus{background:var(--r-brand);color:var(--r-ink)}
 article.card.tappable{cursor:pointer;transition:transform .12s,box-shadow .12s}article.card.tappable:active{transform:scale(.985)}
 /* Attract slide for a restaurant without food photos: its logo, whole, on white */
 .slide.logo-slide{background-color:#fff;background-size:55% auto;background-repeat:no-repeat}
+/* Photo tiles for ingredient builders (mirrors the restaurant's own builder, e.g. sweetgreen) */
+.modifier.tiles .tile-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:2cqw;margin-top:2cqw}
+.tile{position:relative;display:flex;flex-direction:column;align-items:center;text-align:center;gap:.8cqw;cursor:pointer}
+.tile input{position:absolute;opacity:0;pointer-events:none}
+.tile-photo{position:relative;width:100%;aspect-ratio:1;border-radius:1.4cqw;overflow:hidden;background:#eef1ec;border:.45cqw solid transparent;transition:border-color .15s}
+.tile-photo img{width:100%;height:100%;object-fit:cover;display:block}
+.tile .tick{position:absolute;top:50%;left:50%;transform:translate(-50%,-50%) scale(.6);width:7cqw;height:7cqw;border-radius:50%;display:grid;place-items:center;background:var(--r-brand,#193e2e);color:var(--r-ink,#fff);font-size:3.4cqw;opacity:0;transition:.15s}
+.tile input:checked+.tile-photo{border-color:var(--r-brand,#193e2e)}
+.tile input:checked+.tile-photo .tick{opacity:1;transform:translate(-50%,-50%) scale(1)}
+.tile-name{font-size:2.2cqw;line-height:1.2;font-weight:600}
+.tile .modprice{position:static;font-size:2cqw}
+.tile.full,.choice.full,.tile:has(input:disabled){opacity:.45}
+.gcount{font-size:2.2cqw;font-weight:600;color:#5d6b60;margin-left:1cqw}
+.group-nav{position:sticky;top:0;z-index:3;display:flex;gap:1.5cqw;overflow-x:auto;padding:1.5cqw 0;background:var(--page-bg,#f7f7f2);margin:1cqw 0}
+.group-nav button{flex-shrink:0;border:0;border-radius:10cqw;padding:1.4cqw 2.4cqw;font:inherit;font-size:2.2cqw;font-weight:600;background:#e7ebe5;color:#24362b}
+body.themed .group-nav button{background:color-mix(in srgb,var(--r-brand) 14%,white);color:var(--r-text)}
+.choice.full{opacity:.45}
 </style></head><body><header class="top"><strong>Interactive lobby experience</strong><span>Clickable prototype · simulated orders</span><button class="toggle" onclick="enterKiosk()" title="Full screen kiosk mode (Esc to exit, F to toggle)">⛶ Focus screen</button></header><main class="stage"><section class="screen" aria-label="Interactive ordering kiosk"><div class="mast"><span class="live-clock" id="liveClock" aria-live="off"><b></b><small></small></span><span class="mast-brand">RESIDENT DINING</span><span class="clock">DINNER SERVICE</span></div><div class="body" id="view"></div><nav class="nav"><button onclick="home()" id="navhome"><b>⌂</b>Home</button><button onclick="cart()" id="navcart"><b>▣</b>Cart <span id="count"></span></button><button onclick="orders()" id="navorders"><b>◷</b>My order</button><button onclick="help()" id="navhelp"><b>?</b>Help</button></nav></section></main><div class="foot">Illustrative lobby and menu content · No real payments or restaurant orders</div>
 <script src="qr.js"></script><script src="menu-data.js"></script><script src="menu-options.js"></script><script src="app.js"></script></body></html>
