@@ -167,7 +167,35 @@ function extractInPage() {
     const font = fam(document.querySelector('h1,h2,h3')) || fam(document.querySelector('[class*=name],[class*=title]')) || null;
     return { brandColor: primary, brandFont: font && font.length < 40 ? font : null };
   }
-  return { title: document.title, items, address, notes, ...brandImagesInPage(), ...brandThemeInPage() };
+  // Opening hours: structured data first, then open panels (store info), then page text near "hours".
+  function hoursTextInPage() {
+    for (const sc of document.querySelectorAll('script[type="application/ld+json"]')) {
+      try {
+        let found = null;
+        const walk = o => { if (!o || typeof o !== 'object' || found) return;
+          if (o.openingHoursSpecification) { found = [o.openingHoursSpecification].flat().map(s => [s.dayOfWeek].flat().map(d => String(d).split('/').pop().slice(0, 2)).join(',') + ' ' + s.opens + '-' + s.closes).join('; '); return; }
+          if (o.openingHours) { found = [o.openingHours].flat().join('; '); return; }
+          Object.values(o).forEach(walk); };
+        walk(JSON.parse(sc.textContent));
+        if (found) return { text: found, source: 'structured data' };
+      } catch (e) {}
+    }
+    const HRS = /\b(mon|tue|wed|thu|fri|sat|sun|daily)[a-z]*\.?\s*(-|–|to|through|,)?\s*(mon|tue|wed|thu|fri|sat|sun)?[a-z]*\.?\s*:?\s*\d{1,2}(:\d{2})?\s*(am|pm)?\s*(-|–|to)\s*\d{1,2}(:\d{2})?\s*(am|pm)?/i;
+    const panels = [...document.querySelectorAll('[role=dialog],[aria-modal=true]')].filter(d => d.getClientRects().length).map(d => d.innerText);
+    for (const t of panels) if (HRS.test(t)) return { text: t.replace(/\s+/g, ' ').slice(0, 600), source: 'store info' };
+    const body = document.body.innerText.replace(/\s+/g, ' ');
+    const at = body.search(/\b(hours|open hours|opening hours|store hours|business hours)\b/i);
+    if (at >= 0 && HRS.test(body.slice(at, at + 400))) return { text: body.slice(at, at + 400), source: 'page' };
+    // A clear "days + times" line anywhere on the restaurant's own page (e.g. "WEDNESDAY - SUNDAY 5PM-9:30PM"),
+    // unless it's about a special (lunch special, happy hour) rather than opening hours.
+    const FULL = /\b(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s*(-|–|to|through)\s*(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s*:?\s*\d{1,2}(:\d{2})?\s*(am|pm)\s*(-|–|to)\s*\d{1,2}(:\d{2})?\s*(am|pm)/gi;
+    for (const m of body.matchAll(FULL)) {
+      const around = body.slice(Math.max(0, m.index - 60), m.index);
+      if (!/special|happy hour|lunch menu|brunch|delivery only/i.test(around)) return { text: body.slice(m.index, m.index + 160), source: 'page' };
+    }
+    return null;
+  }
+  return { title: document.title, items, address, notes, hours: hoursTextInPage(), ...brandImagesInPage(), ...brandThemeInPage() };
 }
 
 
@@ -611,7 +639,7 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
         for (let i = 0; i < 25; i++) { await page.evaluate(() => window.scrollBy(0, 1600)); await sleep(300); }
         const d2 = await page.evaluate(extractInPage);
         step({ action: 'extract_menu', url: page.url(), target: 'Items read from the linked ordering page', detail: { items: d2.items.length } });
-        if (d2.items.length > data.items.length) data = { ...d2, address: d2.address || data.address, logo: d2.logo || data.logo, ogImage: d2.ogImage || data.ogImage, brandColor: d2.brandColor || data.brandColor, brandFont: d2.brandFont || data.brandFont };
+        if (d2.items.length > data.items.length) data = { ...d2, address: d2.address || data.address, hours: d2.hours || data.hours, logo: d2.logo || data.logo, ogImage: d2.ogImage || data.ogImage, brandColor: d2.brandColor || data.brandColor, brandFont: d2.brandFont || data.brandFont };
       }
     }
     // Many ordering widgets (Popmenu, Toast, ...) load the menu inside an embedded frame.
@@ -624,7 +652,7 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
     }
     if (!data.items.length) throw new Error('No priced items found on the ordering page');
     // No street address visible: open the page's store-info panel ("More info", "Store info") and look again.
-    if (!data.address && !inFrame) {
+    if ((!data.address || !data.hours) && !inFrame) {
       const opened = await page.evaluate(() => {
         const b = [...document.querySelectorAll('button,[role=button],a')].find(e => e.getClientRects().length && /^(more info|store info|location info|restaurant info|info|about|hours (&|and) (info|location))$/i.test((e.innerText || e.getAttribute('aria-label') || '').trim()));
         if (b) { b.click(); return true; } return false;
@@ -632,7 +660,8 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
       if (opened) {
         await sleep(1500);
         const again = await page.evaluate(extractInPage).catch(() => null);
-        if (again?.address) { data.address = again.address; step({ action: 'click', target: 'Opened store info to read the address', detail: { address: again.address } }); }
+        if (again?.address && !data.address) { data.address = again.address; step({ action: 'click', target: 'Opened store info to read the address', detail: { address: again.address } }); }
+        if (again?.hours && !data.hours) { data.hours = again.hours; step({ action: 'click', target: 'Opened store info to read opening hours', detail: again.hours }); }
         await closeDialog(page);
         await page.evaluate(extractInPage).catch(() => {}); // re-tag cards
       }
@@ -700,7 +729,7 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
   if (categories.size === 1 && total > 30) step({ action: 'other', target: 'Warning: no category headings found; all items are in one category', result: 'error' });
   const photos = [...categories.values()].flat().filter(i => i.image_url).length;
   step({ action: 'other', target: 'Quality check passed', detail: { items: total, categories: categories.size, with_photos: photos, address: data.address || null } });
-  return { status: 'ok', menu, steps, notes, address: data.address || null, stats: { items: keep.length, options_read: optionMap.size, with_options: withOptions } };
+  return { status: 'ok', menu, steps, notes, address: data.address || null, hours: data.hours || null, stats: { items: keep.length, options_read: optionMap.size, with_options: withOptions } };
 }
 
 export { kindOf };

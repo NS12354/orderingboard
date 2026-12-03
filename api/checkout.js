@@ -6,6 +6,7 @@ import { priceCart, MenuChanged } from './_menu.js';
 import { paymentsStatus, isLive } from './_mode.js';
 import { stripe } from './_stripe.js';
 import { PICKUP_LEAD_MIN } from './_orders.js';
+import { openStatus, closedLabel } from './_hours.js';
 import { randomBytes } from 'node:crypto';
 
 const code = () => 'LD-' + randomBytes(4).toString('hex').toUpperCase().slice(0, 6);
@@ -19,6 +20,13 @@ export default async function handler(req, res) {
   try { priced = await priceCart(b.cart, b.delivery, typeof b.menu_version === 'string' ? b.menu_version : null); }
   catch (e) { return res.status(e instanceof MenuChanged ? 409 : 400).json({ error: e.message, menu_changed: e instanceof MenuChanged }); }
 
+  // Never take payment while the restaurant is closed (orders stop 30 minutes before closing).
+  {
+    const [h] = await sql`SELECT r.hours, (SELECT timezone FROM locations WHERE id = ${Number.isInteger(b.location_id) ? b.location_id : null}) AS tz
+                          FROM restaurants r WHERE r.idx = ${priced.restaurant}`;
+    const st = openStatus(h?.hours || null, Date.now(), h?.tz || 'America/Los_Angeles', 30);
+    if (!st.open) return res.status(409).json({ error: `${priced.restaurant_name} is closed right now · ${closedLabel(st)}. You have not been charged.`, closed: true });
+  }
   if (priced.total < 50) return res.status(400).json({ error: 'Card payments need an order of at least $0.50. Please add something else.' }); // Stripe minimum
   const origin = `https://${req.headers['x-forwarded-host'] || req.headers.host}`;
   let back = str(b.return_url, 2000);

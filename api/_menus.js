@@ -116,7 +116,7 @@ export function validateMenu(data, existing = {}) {
     brandInk: info.brand_color ? (() => { const n = parseInt(info.brand_color.slice(1), 16), l = (0.299 * (n >> 16) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255; return l > 0.6 ? '#111111' : '#ffffff'; })() : null,
     brandFont: info.brand_font || null,
     time: '', rating: '', ratings: '', // only verified, current information is shown on the kiosk
-    address: existing.address || '', lat: existing.lat ?? null, lon: existing.lon ?? null, desc: info.description || existing.desc || '',
+    address: existing.address || '', lat: existing.lat ?? null, lon: existing.lon ?? null, hours: existing.hours || null, desc: info.description || existing.desc || '',
     categories: ['Featured items', 'All items', ...cats], items, featured, source: existing.source || '',
   };
   const version = createHash('sha256').update(JSON.stringify(menu)).digest('hex').slice(0, 12);
@@ -136,7 +136,7 @@ export async function publishMenu(idx, requestId, data) {
   if (!row) return { ok: false, error: 'Unknown restaurant' };
   if (requestId && row.refresh_request_id !== requestId) return { ok: false, error: 'Stale or unknown request_id', stale: true };
   const existing = { ...(await staticInfo(idx)), ...(row.cuisine ? { type: row.cuisine.replace(/\b\w/g, ch => ch.toUpperCase()) } : {}), ...(row.menu ? { img: row.menu.img, imgUrl: row.menu.imgUrl, time: row.menu.time, rating: row.menu.rating, ratings: row.menu.ratings } : {}),
-                     name: row.name, address: row.address || undefined, lat: row.lat, lon: row.lon, source: row.ordering_url || undefined };
+                     name: row.name, address: row.address || undefined, lat: row.lat, lon: row.lon, hours: row.hours || null, source: row.ordering_url || undefined };
   const v = validateMenu(data, existing);
   if (v.errors) {
     const msg = 'Menu rejected: ' + v.errors.join('; ');
@@ -271,6 +271,10 @@ async function runReader(idx, requestId, row) {
       target: geo ? 'Address confirmed on the map: ' + out.address : 'Address found but not confirmed on the map: ' + out.address,
       item_id: null, item_name: null, modifier: null, quantity: null, result: geo ? 'ok' : 'error', screenshot_url: null, detail: geo }]);
   }
+  // Opening hours, so the kiosk only takes orders while the restaurant is open.
+  const [fresh] = await sql`SELECT * FROM restaurants WHERE idx = ${idx}`;
+  const hrs = await findHours(fresh, out.hours).catch(() => null);
+  if (hrs) await sql`UPDATE restaurants SET hours = ${JSON.stringify(hrs.hours)}::jsonb, hours_text = ${hrs.text}, hours_source = ${hrs.source} WHERE idx = ${idx}`;
   const pub = await publishMenu(idx, requestId, out.menu);
   await sql`UPDATE restaurants SET refresh_progress = ${pub.ok ? out.notes.join(' ') : null} WHERE idx = ${idx}`;
   return pub.ok ? { ...pub, notes: out.notes, stats: out.stats } : pub;
@@ -306,4 +310,80 @@ export async function findAddressByName(name, hint) {
   if (!hit) return null;
   const a = hit.address;
   return `${a.house_number} ${a.road}, ${a.city || a.town || a.village || ''}, ${a['ISO3166-2-lvl4']?.split('-')[1] || a.state || ''} ${a.postcode || ''}`.replace(/\s+,/g, ',').replace(/\s+/g, ' ').trim();
+}
+
+// Opening hours for a restaurant: its own pages first (read by the menu reader), then its website's structured
+// data, then OpenStreetMap near its location. Hours typed in the dashboard (hours_manual) always win.
+export async function findHours(row, fromReader) {
+  const { parseHours } = await import('./_hours.js');
+  if (row.hours_manual) { const h = parseHours(row.hours_manual); if (h) return { hours: h, text: row.hours_manual, source: 'set in dashboard' }; }
+  if (fromReader?.text) { const h = parseHours(fromReader.text); if (h) return { hours: h, text: fromReader.text.slice(0, 300), source: fromReader.source }; }
+  const { politeWait } = await import('./_polite.js');
+  if (row.website) {
+    try {
+      await politeWait(row.website);
+      const html = await (await fetch(row.website, { signal: AbortSignal.timeout(12000), headers: { 'User-Agent': 'Mozilla/5.0 (menu reader)' } })).text();
+      const spec = [...html.matchAll(/"openingHours(?:Specification)?"\s*:\s*(\[[^\]]*\]|"[^"]*"|\{[^}]*\})/g)].map(m => m[1]).join(' ');
+      const txt = spec.replace(/"dayOfWeek"\s*:\s*\[?"?(?:https?:\/\/schema\.org\/)?(\w+)"?\]?[^}]*?"opens"\s*:\s*"([\d:]+)"[^}]*?"closes"\s*:\s*"([\d:]+)"/g, '$1 $2-$3; ').replace(/[\[\]{}"]/g, ' ');
+      const h = parseHours(txt);
+      if (h) return { hours: h, text: txt.trim().slice(0, 300), source: 'website' };
+    } catch {}
+  }
+  // The restaurant's own site text in its page source (e.g. Square sites keep "WEDNESDAY - SUNDAY 5PM-9:30PM" in page data).
+  for (const u of [row.ordering_url, row.website].filter(Boolean)) {
+    try {
+      await politeWait(u);
+      const raw = await (await fetch(u, { signal: AbortSignal.timeout(12000), headers: { 'User-Agent': 'Mozilla/5.0 (menu reader)' } })).text();
+      const txt = raw.replace(/<[^>]+>/g, ' ').replace(/\\n|\\u[0-9a-f]{4}|["{}\[\],]|insert|attributes|bold|true/gi, ' ').replace(/\s+/g, ' ');
+      // Every "days + times" line (lunch AND dinner sessions), combined; specials and happy hours are skipped.
+      const RX = /\b(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?\s*(-|–|to|through|&|and)\s*(mon|tue|wed|thu|fri|sat|sun)[a-z]*\.?[\s:]*\d{1,2}(:\d{2})?\s*(am|pm)\s*(-|–|to)\s*\d{1,2}(:\d{2})?\s*(am|pm)/gi;
+      const lines = [...txt.matchAll(RX)].filter(m => !/special|happy hour|brunch|delivery/i.test(txt.slice(Math.max(0, m.index - 60), m.index)))
+        .map(m => m[0].replace(/[\s:]+(?=\d)/, ' ')).filter((x, i, a) => a.indexOf(x) === i).slice(0, 8);
+      if (lines.length) {
+        const h = parseHours(lines.join('; '));
+        if (h) return { hours: h, text: lines.join('; '), source: 'restaurant site' };
+      }
+    } catch {}
+  }
+  if (Number.isFinite(row.lat) && Number.isFinite(row.lon)) {
+    try {
+      const q = `[out:json][timeout:20];nwr(around:120,${row.lat},${row.lon})["opening_hours"]["name"];out tags 40;`;
+      for (const host of ['https://overpass-api.de', 'https://overpass.private.coffee', 'https://overpass.kumi.systems']) {
+        const u = host + '/api/interpreter?data=' + encodeURIComponent(q);
+        await politeWait(u, 1100);
+        const r = await fetch(u, { signal: AbortSignal.timeout(30000), headers: { 'User-Agent': 'orderingboard-discovery/1.0 (lobby kiosk restaurant finder)' } }).catch(() => null);
+        if (!r || !r.ok) continue;
+        const n = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+        const key = n(row.name).slice(0, 6);
+        const hit = (await r.json()).elements.find(e => n(e.tags.name).includes(key) || key.includes(n(e.tags.name).slice(0, 6)));
+        if (hit) { const h = parseHours(hit.tags.opening_hours); if (h) return { hours: h, text: hit.tags.opening_hours, source: 'OpenStreetMap' }; }
+        break;
+      }
+    } catch {}
+  }
+  return null;
+}
+
+// Saves opening hours on the restaurant and its published menu immediately (no menu re-read). Kiosks pick it up
+// within a minute (the menu version changes).
+export async function applyHours(idx, hrs) {
+  await sql`UPDATE restaurants SET hours = ${hrs ? JSON.stringify(hrs.hours) : null}::jsonb, hours_text = ${hrs?.text || null},
+              hours_source = ${hrs?.source || null},
+              menu = CASE WHEN menu IS NULL THEN NULL ELSE jsonb_set(menu, '{hours}', ${hrs ? JSON.stringify(hrs.hours) : 'null'}::jsonb) END,
+              menu_version = CASE WHEN menu IS NULL THEN menu_version ELSE substr(md5(coalesce(menu_version, '') || ${'-h' + Date.now()}), 1, 12) END,
+              updated_at = now()
+            WHERE idx = ${idx}`;
+}
+
+// Hours only: reads the restaurant's pages (no item options) and saves the hours. Used for back-filling.
+export async function refreshHoursOnly(idx) {
+  const [row] = await sql`SELECT * FROM restaurants WHERE idx = ${idx}`;
+  if (!row) return { error: 'unknown restaurant' };
+  let fromReader = null;
+  if (row.ordering_url && !row.hours_manual) {
+    try { const { readMenu } = await import('./_menureader.js'); fromReader = (await readMenu({ orderingUrl: row.ordering_url, website: row.website, options: false })).hours; } catch {}
+  }
+  const hrs = await findHours(row, fromReader);
+  if (hrs) await applyHours(idx, hrs);
+  return { idx, name: row.name, found: !!hrs, source: hrs?.source || null, text: hrs?.text?.slice(0, 120) || null };
 }

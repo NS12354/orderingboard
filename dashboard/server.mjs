@@ -5,7 +5,8 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 import { neon } from '@neondatabase/serverless';
-import { requestMenuRefresh, sweepMenuRefreshes, checkOrderingUrl, abandonInterruptedRefreshes, verifyAddress } from '../api/_menus.js';
+import { requestMenuRefresh, sweepMenuRefreshes, checkOrderingUrl, abandonInterruptedRefreshes, verifyAddress, applyHours } from '../api/_menus.js';
+import { parseHours, openStatus, closedLabel } from '../api/_hours.js';
 import { ACTIVE, sweepOrders, placeOrder, adminRelease, confirmAndCapture, log } from '../api/_orders.js';
 import { reconcile, onSite } from '../api/_audit.js';
 import { startDiscovery, discoveryStatus, addCandidate, findOrdering } from '../api/_discover.js';
@@ -168,10 +169,14 @@ function cleanRestaurant(b) {
 }
 async function restaurantsList() {
   await sweepMenuRefreshes();
-  return sql`SELECT idx, name, address, lat, lon, ordering_url, website, menu_version, menu_published_at, refresh_status, refresh_error, refresh_requested_at, refresh_progress,
+  const rows = await sql`SELECT idx, name, address, lat, lon, ordering_url, website, hours, hours_text, hours_source, hours_manual, menu_version, menu_published_at, refresh_status, refresh_error, refresh_requested_at, refresh_progress,
                     jsonb_array_length(coalesce(menu->'items', '[]'::jsonb)) AS item_count,
                     (SELECT count(*)::int FROM jsonb_array_elements(coalesce(menu->'items', '[]'::jsonb)) x WHERE x->5->>'k' = 'entree') AS entree_count
              FROM restaurants ORDER BY idx`;
+  // Open now? (kiosk locations here use their own time zone; orders stop 30 minutes before closing)
+  const [tz] = await sql`SELECT timezone FROM locations ORDER BY id LIMIT 1`;
+  return rows.map(r => { const st = openStatus(r.hours, Date.now(), tz?.timezone || 'America/Los_Angeles', 30);
+    return { ...r, hours_known: st.known, open_now: st.open, hours_label: st.known ? (st.open ? 'Open now' : closedLabel(st)) : 'Hours unknown' }; });
 }
 async function attention() {
   await sweepOrders();
@@ -316,6 +321,17 @@ async function management(req, url) {
   }
   m = p.match(/^\/api\/restaurants\/(\d+)\/refresh$/);
   if (m && req.method === 'POST') return [200, await requestMenuRefresh(+m[1])];
+  m = p.match(/^\/api\/restaurants\/(\d+)\/hours$/);
+  if (m && req.method === 'PUT') {
+    // Hours typed by staff always win over hours found online. Empty = go back to the hours found online.
+    const text = String((await readBody(req)).text || '').trim().slice(0, 300);
+    if (!text) { await sql`UPDATE restaurants SET hours_manual = NULL WHERE idx = ${+m[1]}`; return [200, { ok: true, cleared: true }]; }
+    const h = parseHours(text);
+    if (!h) return [400, { error: 'Could not read those hours. Example: Mon-Fri 11am-9pm; Sat-Sun 12pm-8pm' }];
+    await sql`UPDATE restaurants SET hours_manual = ${text} WHERE idx = ${+m[1]}`;
+    await applyHours(+m[1], { hours: h, text, source: 'set in dashboard' });
+    return [200, { ok: true, hours: h }];
+  }
   if (p === '/api/attention' && req.method === 'GET') return [200, await attention()];
   if (p === '/api/discover' && req.method === 'POST') {
     const b = await readBody(req);

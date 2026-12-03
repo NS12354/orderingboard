@@ -116,6 +116,17 @@ try {
   ok(dm.lines[0].modifiers.some(m => m.option === 'No Rice' && m.removed) && !dm.lines[0].modifiers.some(m => m.option === 'Salad'), 'restaurant gets only the changes (No Rice, Add Pickles)');
   const dd = await priceCart([[900, 0, 1, ['0:0', '2:0', '2:1']]], 'scheduled', v1);
   ok(dd.lines[0].options === 'Garlic' || dd.lines[0].options.startsWith('Garlic'), 'unchanged defaults are implied, not listed', dd.lines[0].options);
+  // opening hours: parsing, open-now, and no payment while closed
+  const H = await import('../api/_hours.js');
+  const sg = H.parseHours('Mon - Thu 10:00am - 9:00pm Fri - Sun 11:00am - 9:00pm');
+  const at = x => new Date(x).getTime();
+  ok(!H.openStatus(sg, at('2026-12-02T21:30:00-08:00'), 'America/Los_Angeles', 30).open && H.closedLabel(H.openStatus(sg, at('2026-12-02T21:30:00-08:00'), 'America/Los_Angeles', 30)) === 'Opens tomorrow 10 AM', 'hours: closed at 9:30pm, opens tomorrow 10 AM');
+  ok(H.openStatus(sg, at('2026-12-02T12:00:00-08:00'), 'America/Los_Angeles', 30).open && !H.openStatus(sg, at('2026-12-02T20:45:00-08:00'), 'America/Los_Angeles', 30).open, 'hours: open at noon, closed 30 min before closing');
+  ok(JSON.stringify(H.parseHours('WEDNESDAY - SUNDAY 5PM-9:30PM').mo) === undefined && H.parseHours('WEDNESDAY - SUNDAY 5PM-9:30PM').we[0][0] === 1020, 'hours: "Wednesday - Sunday 5PM-9:30PM" (closed Mon/Tue)');
+  await sql`UPDATE restaurants SET hours = '{"mo":[[0,1]]}'::jsonb WHERE idx = 900`; // effectively always closed
+  const closedTry = await callNode(checkout, { cart: [[900, 0, 1, ['0:0']]], delivery: 'pickup', device_id: 'selftest', location_id: 1, mode: 'phone', menu_version: v1 });
+  ok(closedTry.status === 409 && closedTry.body.closed === true, 'checkout refused while the restaurant is closed (no payment taken)', closedTry.body.error);
+  await sql`UPDATE restaurants SET hours = NULL WHERE idx = 900`;
   for (const [url, label] of [['https://example.com/mock-invalid', 'invalid menu'], ['https://example.com/mock-fail', 'workflow HTTP 500']]) {
     await sql`UPDATE restaurants SET ordering_url = ${url} WHERE idx = 900`;
     m = await menus.requestMenuRefresh(900);
