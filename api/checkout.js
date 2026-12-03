@@ -19,6 +19,7 @@ export default async function handler(req, res) {
   try { priced = await priceCart(b.cart, b.delivery, typeof b.menu_version === 'string' ? b.menu_version : null); }
   catch (e) { return res.status(e instanceof MenuChanged ? 409 : 400).json({ error: e.message, menu_changed: e instanceof MenuChanged }); }
 
+  if (priced.total < 50) return res.status(400).json({ error: 'Card payments need an order of at least $0.50. Please add something else.' }); // Stripe minimum
   const origin = `https://${req.headers['x-forwarded-host'] || req.headers.host}`;
   let back = str(b.return_url, 2000);
   if (!back || !back.startsWith(origin + '/')) back = origin + '/';
