@@ -102,7 +102,7 @@ export function validateMenu(data, existing = {}) {
     name: existing.name, type: info.cuisine || existing.type || 'Restaurant',
     img: existing.img && existing.img !== 'lobby' ? existing.img : 'lobby',
     imgUrl: info.image_url || (dish && dish[4]) || null, // a photo of the featured dish
-    time: existing.time || '', rating: existing.rating || '', ratings: existing.ratings || '',
+    time: '', rating: '', ratings: '', // only verified, current information is shown on the kiosk
     address: existing.address || '', lat: existing.lat ?? null, lon: existing.lon ?? null, desc: info.description || existing.desc || '',
     categories: ['Featured items', 'All items', ...cats], items, featured, source: existing.source || '',
   };
@@ -221,7 +221,7 @@ async function runReader(idx, requestId, row) {
   const progress = (done, total) => sql`UPDATE restaurants SET refresh_progress = ${`Reading options: ${done} of ${total} items`}
                                         WHERE idx = ${idx} AND refresh_request_id = ${requestId}`.catch(() => {});
   try {
-    await sql`UPDATE restaurants SET refresh_progress = 'Opening the ordering page' WHERE idx = ${idx}`;
+    await sql`UPDATE restaurants SET refresh_progress = 'Opening the ordering page', refresh_error = NULL WHERE idx = ${idx}`;
     const { readMenu } = await import('./_menureader.js');
     out = await readMenu({ orderingUrl: row.ordering_url, website: row.website, onProgress: progress });
   } catch (e) {
@@ -233,8 +233,15 @@ async function runReader(idx, requestId, row) {
   // street address, look the restaurant up by name near what we know (e.g. "sweetgreen, Mission Rock").
   if (!out.address && !/\d/.test(row.address || '')) out.address = await findAddressByName(row.name, row.address).catch(() => null);
   if (out.address) {
-    const geo = await verifyAddress(out.address).catch(() => null);
-    if (geo) await sql`UPDATE restaurants SET address = ${out.address}, lat = ${geo.lat}, lon = ${geo.lon} WHERE idx = ${idx}`;
+    // The address comes from the restaurant's own page, so it is kept even if the map doesn't know the street yet
+    // (e.g. newly renamed streets). Coordinates (for the kiosk's distance) fall back to name + ZIP, then the street.
+    const zip = (out.address.match(/\b\d{5}\b/) || [])[0];
+    const noNum = out.address.replace(/^\s*\d+[a-z]?\s+/i, '');
+    let geo = await verifyAddress(out.address).catch(() => null);
+    if (!geo && zip) geo = await verifyAddress(`${row.name}, ${zip}`).catch(() => null);
+    if (!geo) geo = await verifyAddress(noNum).catch(() => null);
+    if (geo && zip && !String(geo.place).includes(zip) && !String(geo.place).includes('San Francisco')) geo = null; // wrong area
+    await sql`UPDATE restaurants SET address = ${out.address}, lat = ${geo?.lat ?? null}, lon = ${geo?.lon ?? null} WHERE idx = ${idx}`;
     await recordSteps('menu', requestId, 1, [{ seq: out.steps.length + 1, step_ts: new Date().toISOString(), action: 'fetch', url: null, host: null,
       target: geo ? 'Address confirmed on the map: ' + out.address : 'Address found but not confirmed on the map: ' + out.address,
       item_id: null, item_name: null, modifier: null, quantity: null, result: geo ? 'ok' : 'error', screenshot_url: null, detail: geo }]);

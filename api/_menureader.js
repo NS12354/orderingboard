@@ -43,13 +43,16 @@ function extractInPage() {
   const visible = e => !!(e.offsetParent || e.getClientRects().length);
   const priceEls = [...document.querySelectorAll('body *')].filter(e => e.children.length === 0 && PRICE.test(e.textContent.trim()) && visible(e)
     && !e.closest('[role=dialog],[aria-modal=true]'));
-  const countPrices = el => priceEls.filter(p => el.contains(p)).length;
+  const priceCount = new Map(); // how many prices each ancestor contains (one pass, fast on big pages)
+  for (const p of priceEls) for (let a = p.parentElement; a && a !== document.body; a = a.parentElement) priceCount.set(a, (priceCount.get(a) || 0) + 1);
   const cards = new Map();
   for (const p of priceEls) {
     let card = p;
-    while (card.parentElement && card.parentElement !== document.body && countPrices(card.parentElement) === 1) card = card.parentElement;
+    while (card.parentElement && card.parentElement !== document.body && priceCount.get(card.parentElement) === 1) card = card.parentElement;
     if (!cards.has(card)) cards.set(card, p);
   }
+  document.querySelectorAll('[data-lobby-c]').forEach(e => e.removeAttribute('data-lobby-c'));
+  for (const c of cards.keys()) c.setAttribute('data-lobby-c', '1');
   // Text elements and their visual weight: names are the most prominent text on a card, headings are bigger still.
   const BADGE = /^(new|popular|high protein|best ?seller|limited( time)?|seasonal|spicy|vegan|vegetarian|veggie|gf|gluten[- ]free|featured|favorite|chef'?s (pick|special)|hot|sold out|\d+% off)$/i;
   const fs = e => parseFloat(getComputedStyle(e).fontSize) || 0, fw = e => parseInt(getComputedStyle(e).fontWeight, 10) || 400;
@@ -63,13 +66,13 @@ function extractInPage() {
   const named = [...cards.keys()].map(c => nameOf(c)).filter(Boolean);
   const nameSizes = named.map(n => fs(n.e)).sort((a, b) => a - b);
   const medName = nameSizes[Math.floor(nameSizes.length / 2)] || 16;
-  const inCard = e => [...cards.keys()].some(c => c.contains(e));
+  const inCard = e => !!e.closest('[data-lobby-c]');
   const inNav = e => !!e.closest('nav,header,footer,[role=navigation],[role=tablist],[role=menubar],[class*=nav],[class*=sidebar],[class*=tabs]');
   const HEAD = 'h1,h2,h3,h4,[role=heading],[class*=category-name],[class*=category-title],[class*=section-title],[class*=category-header]';
   const headSet = new Set([...document.querySelectorAll(HEAD)].filter(h => visible(h) && !inNav(h)));
   // Section titles styled without heading tags: text clearly bigger than item names, outside cards and navigation.
-  for (const e of textLeaves(document.body)) if (fs(e) >= Math.max(18, medName * 1.25) && !inNav(e)) headSet.add(e);
-  const heads = [...headSet].filter(h => { const t = h.textContent.trim(); return t.length > 1 && t.length < 60 && !PRICE.test(t) && !inCard(h) && ![...headSet].some(o => o !== h && h.contains(o)); });
+  for (const e of textLeaves(document.body)) if (!inCard(e) && e.textContent.length < 60 && fs(e) >= Math.max(18, medName * 1.25) && !inNav(e)) headSet.add(e);
+  const heads = [...headSet].filter(h => { const t = h.textContent.trim(); return t.length > 1 && t.length < 60 && !PRICE.test(t) && !inCard(h) && !h.querySelector('h1,h2,h3,h4,[role=heading]'); });
   const all = [...heads.map(h => ({ h })), ...[...cards].map(([c, p]) => ({ c, p }))]
     .sort((a, b) => ((a.h || a.c).compareDocumentPosition(b.h || b.c) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
   let category = 'Menu', n = 0;
@@ -210,7 +213,7 @@ async function readAllOptions(page, cards, step, onProgress) {
     }
     return last;
   };
-  let started = false, misses = 0, done = 0;
+  let started = false, misses = 0, done = 0, emptyRun = 0;
   const menuUrl = page.url();
   for (const it of cards) {
     await sleep(OPTION_GAP_MS);
@@ -231,12 +234,14 @@ async function readAllOptions(page, cards, step, onProgress) {
       await openCard(it.card);
       r = await tryRead(it);
     }
-    if (r) { out.set(it.card, r.groups); misses = 0; } else misses++;
+    if (r) { out.set(it.card, r.groups); misses = 0; emptyRun = r.groups.length ? 0 : emptyRun + 1; } else misses++;
     if (onItemPage) await page.goBack({ waitUntil: 'networkidle2', timeout: 30000 }).catch(() => {});
     else await closeDialog(page);
     done++;
     if (onProgress && done % 10 === 0) onProgress(done, cards.length);
     if (misses >= 8 && out.size === 0) break; // this site's items don't open an options view
+    // Items open but none has option groups (e.g. an ingredient builder): stop instead of loading every item page.
+    if (emptyRun >= 6 && ![...out.values()].some(g => g.length)) { step({ action: 'other', target: 'This site has no option groups to read; items use the standard recipe' }); break; }
   }
   step({ action: 'extract_menu', url: page.url(), target: 'Item options read', detail: { items_opened: done, with_options: [...out.values()].filter(g => g.length).length, unread: cards.length - out.size } });
   return out;
@@ -296,13 +301,15 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
   if (!CHROME) throw new Error('Chrome is not installed on this computer (set CHROME_PATH)');
   const { default: puppeteer } = await import('puppeteer-core');
   const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--no-first-run', '--disable-extensions'],
-                                          handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false });
+                                          handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false, protocolTimeout: 180000 });
   active.add(browser);
   let page, data, keep, optionMap = new Map(), inFrame = false;
   const skipped = new Set();
   try {
     page = await browser.newPage();
     await page.setViewport({ width: 1280, height: 1800 });
+    // Pop-ups (alert/confirm) freeze a page until answered: dismiss them so the reader never hangs.
+    page.on('dialog', d => { step({ action: 'other', target: 'Dismissed a pop-up: ' + d.message().slice(0, 100) }); d.dismiss().catch(() => {}); });
     step({ action: 'navigate', url: orderingUrl, target: 'Ordering page' });
     await politeWait(orderingUrl);
     const resp = await page.goto(orderingUrl, { waitUntil: 'networkidle2', timeout: 60000 });
@@ -397,8 +404,11 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
   if (skipped.size) step({ action: 'other', target: 'Skipped catering / bulk categories', detail: { categories: [...skipped] } });
   if (site.size) step({ action: 'other', target: 'Matched company website descriptions', detail: { website_items: site.size, descriptions_filled: enriched } });
   const unread = keep.length - optionMap.size;
-  const notes = [`Options read for ${optionMap.size} of ${keep.length} items (${withOptions} have choices).`];
-  if (unread > 0) notes.push(`${unread} item(s) could not be opened to read options; they are offered without choices.`);
+  const noGroups = steps.some(x => /no option groups/.test(x.target || ''));
+  const notes = noGroups
+    ? [`${keep.length} items. This ordering site has no option groups, so items are ordered as the standard recipe.`]
+    : [`Options read for ${optionMap.size} of ${keep.length} items (${withOptions} have choices).`];
+  if (!noGroups && unread > 0) notes.push(`${unread} item(s) could not be opened to read options; they are offered without choices.`);
   const menu = {
     currency: 'USD',
     restaurant: {},
