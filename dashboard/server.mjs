@@ -10,6 +10,7 @@ import { parseHours, openStatus, closedLabel } from '../api/_hours.js';
 import { ACTIVE, sweepOrders, placeOrder, adminRelease, confirmAndCapture, log } from '../api/_orders.js';
 import { reconcile, onSite } from '../api/_audit.js';
 import { startDiscovery, discoveryStatus, addCandidate, findOrdering } from '../api/_discover.js';
+import { runCheckoutTest, AGENT_RETEST_DAYS } from '../api/_agentcheck.js';
 import { isLive, paymentsStatus, menuWebhook, orderingWebhook, markup, servicePct } from '../api/_mode.js';
 
 if (!process.env.DATABASE_URL) {
@@ -169,7 +170,7 @@ function cleanRestaurant(b) {
 }
 async function restaurantsList() {
   await sweepMenuRefreshes();
-  const rows = await sql`SELECT idx, name, address, lat, lon, ordering_url, website, hours, hours_text, hours_source, hours_manual, menu_version, menu_published_at, refresh_status, refresh_error, refresh_requested_at, refresh_progress,
+  const rows = await sql`SELECT idx, name, address, lat, lon, ordering_url, website, hours, hours_text, hours_source, hours_manual, menu_version, menu_published_at, refresh_status, refresh_error, refresh_requested_at, refresh_progress, agent_ready, agent_code, agent_note, agent_platform, agent_checked_at,
                     jsonb_array_length(coalesce(menu->'items', '[]'::jsonb)) AS item_count,
                     (SELECT count(*)::int FROM jsonb_array_elements(coalesce(menu->'items', '[]'::jsonb)) x WHERE x->5->>'k' = 'entree') AS entree_count
              FROM restaurants ORDER BY idx`;
@@ -319,6 +320,8 @@ async function management(req, url) {
     const refresh = changed && v.ordering_url ? await requestMenuRefresh(row.idx) : null;
     return [200, { ...row, refresh }];
   }
+  m = p.match(/^\/api\/restaurants\/(\d+)\/checkout-test$/);
+  if (m && req.method === 'POST') return [200, await runCheckoutTest(+m[1])];
   m = p.match(/^\/api\/restaurants\/(\d+)\/refresh$/);
   if (m && req.method === 'POST') return [200, await requestMenuRefresh(+m[1])];
   m = p.match(/^\/api\/restaurants\/(\d+)\/hours$/);
@@ -361,7 +364,7 @@ async function management(req, url) {
   }
   if (p === '/api/audit' && req.method === 'GET') return [200, await auditRuns()];
   if (p === '/api/audit/links' && req.method === 'GET') return [200, await auditLinks()];
-  m = p.match(/^\/api\/audit\/(order|menu|discovery)\/([A-Za-z0-9_-]{1,80})\/(\d+)$/);
+  m = p.match(/^\/api\/audit\/(order|menu|discovery|checkout_test)\/([A-Za-z0-9_-]{1,80})\/(\d+)$/);
   if (m && req.method === 'GET') return [200, await auditRun(m[1], m[2], +m[3])];
   m = p.match(/^\/api\/orders\/(LD-[A-F0-9]{6})\/(retry|release|confirm)$/);
   if (m && req.method === 'POST') {
@@ -434,6 +437,13 @@ async function autoRefresh() {
     for (const r of due) {
       const out = await requestMenuRefresh(r.idx).catch(e => ({ error: e.message }));
       console.log(`[auto-refresh] ${r.name}: ${out.pending ? 'queued' : out.error || 'done'}`);
+    }
+    // Ordering sites change: re-run the agent's checkout test (dry run) on kiosk restaurants weekly, never tested ones at once.
+    const stale = await sql`SELECT idx, name FROM restaurants WHERE ordering_url IS NOT NULL AND menu_version IS NOT NULL
+      AND (agent_checked_at IS NULL OR agent_checked_at < now() - make_interval(days => ${AGENT_RETEST_DAYS})) ORDER BY agent_checked_at NULLS FIRST LIMIT 2`;
+    for (const r of stale.filter(r => onKiosk.has(r.idx))) {
+      const t = await runCheckoutTest(r.idx).catch(e => ({ note: e.message }));
+      console.log(`[agent-test] ${r.name}: ${t.note}`);
     }
   } catch (e) { console.error('[auto-refresh]', e.message); }
 }

@@ -167,7 +167,8 @@ const progress = (ref, info) => sql`UPDATE agent_runs SET check_result = coalesc
 // Starts a background search: every restaurant within the radius that has online ordering on its own site is
 // added with its information, and its menu (with options) is read. Returns at once; follow it with discoveryStatus().
 //   mode 'all' = add every one with online ordering, 'closest' = add the closest `addCount`, 'none' = only list them
-//   showOnKiosk = put each restaurant on this location's kiosk once its menu has been read cleanly
+//   showOnKiosk = put each restaurant on this location's kiosk once its menu has been read cleanly AND the ordering
+//                 agent passed its checkout test there (restaurants it can't order from are never shown)
 export async function startDiscovery(locationId, { radius = 1609, limit = 100, mode = 'all', addCount = 5, showOnKiosk = false } = {}) {
   const [loc] = await sql`SELECT * FROM locations WHERE id = ${locationId}`;
   if (!loc) throw new Error('Unknown location');
@@ -228,11 +229,11 @@ async function runDiscovery(loc, ref, { radius, limit, mode, addCount, showOnKio
     SELECT id FROM restaurant_candidates WHERE location_id = ${loc.id} AND run_ref = ${ref} AND status IN ('found', 'added')
     ORDER BY distance_m LIMIT ${mode === 'all' ? 1000 : addCount}`;
   await progress(ref, { stage: toAdd.length ? 'Reading menus' : 'Done', found: checked.length, with_ordering: withOrdering, to_add: toAdd.length, menus_done: 0, menus_ok: 0, on_kiosk: 0 });
-  let done = 0, okN = 0, kiosk = 0;
+  let done = 0, okN = 0, kiosk = 0, agentN = 0;
   for (const t of toAdd) {
     const r = await addCandidate(t.id, { wait: true, showOnKiosk, locationId: loc.id });
-    done++; if (r.menu_ok) okN++; if (r.on_kiosk) kiosk++;
-    await progress(ref, { menus_done: done, menus_ok: okN, on_kiosk: kiosk, current: r.name || null });
+    done++; if (r.menu_ok) okN++; if (r.on_kiosk) kiosk++; if (r.agent_ok) agentN++;
+    await progress(ref, { menus_done: done, menus_ok: okN, agent_ok: agentN, on_kiosk: kiosk, current: r.name || null });
   }
   await sql`UPDATE agent_runs SET status = 'done', finished_at = now(),
               check_result = coalesce(check_result, '{}'::jsonb) || ${JSON.stringify({ stage: 'Done', current: null })}::jsonb
@@ -282,8 +283,15 @@ export async function addCandidate(id, { wait = false, showOnKiosk = false, loca
   const clean = menuOk && (refresh.cached || !(refresh.notes || []).some(n => /could not be opened/.test(n)));
   await sql`UPDATE restaurant_candidates SET menu_status = ${menuOk ? 'ok' : refresh.pending ? 'reading' : 'error'},
               menu_note = ${(refresh.ok ? (refresh.cached ? 'Menu read in the last 12 hours' : (refresh.notes || []).join(' ')) : refresh.error || '').slice(0, 500) || null} WHERE id = ${id}`;
+  // Only restaurants the ordering agent can actually check out at are offered: test it now (dry run, no payment).
+  let agent = null;
+  if (clean) {
+    const { runCheckoutTest } = await import('./_agentcheck.js');
+    agent = await runCheckoutTest(idx).catch(e => ({ ok: false, note: 'Checkout test failed to run: ' + e.message }));
+    await sql`UPDATE restaurant_candidates SET agent_status = ${agent.ok ? 'ready' : 'not_orderable'}, agent_note = ${(agent.note || '').slice(0, 400)} WHERE id = ${id}`;
+  }
   let onKiosk = false;
-  if (showOnKiosk && clean && locationId) {
+  if (showOnKiosk && clean && agent?.ok && locationId) {
     const [l] = await sql`SELECT restaurants FROM locations WHERE id = ${locationId}`;
     const list = l?.restaurants || [];
     if (!list.some(x => x.r === idx)) {
@@ -292,5 +300,5 @@ export async function addCandidate(id, { wait = false, showOnKiosk = false, loca
     }
     onKiosk = true;
   }
-  return { idx, name: c.name, menu: menuOk ? 'published' : refresh.pending ? 'requested' : refresh.error, menu_ok: menuOk, on_kiosk: onKiosk };
+  return { idx, name: c.name, menu: menuOk ? 'published' : refresh.pending ? 'requested' : refresh.error, menu_ok: menuOk, agent_ok: !!agent?.ok, agent_note: agent?.note || null, on_kiosk: onKiosk };
 }

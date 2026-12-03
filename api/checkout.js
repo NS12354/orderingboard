@@ -22,9 +22,11 @@ export default async function handler(req, res) {
 
   // Never take payment while the restaurant is closed (orders stop 30 minutes before closing).
   {
-    const [h] = await sql`SELECT r.hours, (SELECT timezone FROM locations WHERE id = ${Number.isInteger(b.location_id) ? b.location_id : null}) AS tz
+    const [h] = await sql`SELECT r.hours, r.agent_ready, (SELECT timezone FROM locations WHERE id = ${Number.isInteger(b.location_id) ? b.location_id : null}) AS tz
                           FROM restaurants r WHERE r.idx = ${priced.restaurant}`;
     const st = openStatus(h?.hours || null, Date.now(), h?.tz || 'America/Los_Angeles', 30);
+    // Live: only restaurants where the ordering agent has passed its checkout test take orders (never placed by hand).
+    if (!test && !h?.agent_ready) return res.status(409).json({ error: `${priced.restaurant_name} isn’t taking kiosk orders right now. You have not been charged.`, not_orderable: true });
     if (!st.open) return res.status(409).json({ error: `${priced.restaurant_name} is closed right now · ${closedLabel(st)}. You have not been charged.`, closed: true });
   }
   if (priced.total < 50) return res.status(400).json({ error: 'Card payments need an order of at least $0.50. Please add something else.' }); // Stripe minimum

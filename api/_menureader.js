@@ -733,3 +733,194 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
 }
 
 export { kindOf };
+
+// ---------------------------------------------------------------------------------------------------------------
+// Checkout test (dry run): can the ordering agent check out as a guest on this restaurant's own site?
+// Opens the ordering page, starts a pickup order, adds one item (choosing any required options), opens the bag,
+// goes to checkout as a guest, fills test contact details if asked (never a real person's), and stops as soon as
+// the card-entry step is visible. It never types card details, never presses a pay / place-order button, and
+// stops at any bot check (it is never worked around). The bag is simply abandoned.
+const PAY_FRAME = /stripe|spreedly|squareup|square\.site\/.*pay|squarecdn|braintree|adyen|freedompay|cybersource|authorize\.net|heartland|worldpay|toasttab|olo|chownow|paytronix|clover|spoton|payment|checkout\.com|tokeniz|pci/i;
+const FINAL_BUTTON = /place|submit|^pay\b|pay \$|pay now|complete|confirm (order|purchase)|order now|purchase|buy/i;
+const PLATFORMS = [[/olo\.com|\.olo\b|order\.[a-z]+\.com/, 'olo-like'], [/toasttab/, 'toast'], [/square\.site|squareup/, 'square'], [/orderexperience|paytronix/, 'paytronix'],
+  [/chownow/, 'chownow'], [/popmenu/, 'popmenu'], [/clover/, 'clover'], [/spoton/, 'spoton'], [/menufy/, 'menufy'], [/beyondmenu/, 'beyondmenu'], [/order\.online|doordash/, 'doordash-storefront'],
+  [/owner\.com|getowner/, 'owner'], [/bentobox/, 'bentobox'], [/slice/, 'slice'], [/grubhub/, 'grubhub'], [/sweetgreen/, 'sweetgreen']];
+export const platformOf = (url, html = '') => { const find = t => (PLATFORMS.find(([re]) => re.test(t)) || [, null])[1]; let h = ''; try { h = new URL(url).hostname.toLowerCase(); } catch {} return find(h) || find(html.toLowerCase().slice(0, 200000).match(/(toasttab|square\.site|squarecdn|olo\.com|chownow|popmenu|clover|spoton|menufy|beyondmenu|order\.online|owner\.com|bentobox|paytronix|orderexperience)/)?.[0] || '') || 'other'; };
+
+function checkoutStateInPage() {
+  const vis = e => !!(e.offsetParent || e.getClientRects().length) && e.getBoundingClientRect().width > 2;
+  const text = document.body.innerText.slice(0, 20000);
+  const frames = [...document.querySelectorAll('iframe')].filter(vis).map(f => ({ src: f.src || '', title: f.title || '', name: f.name || '', w: f.getBoundingClientRect().width, h: f.getBoundingClientRect().height }));
+  const inputs = [...document.querySelectorAll('input,select,textarea')].filter(vis).map(e => ({ type: e.type, name: (e.name || '') + ' ' + (e.id || ''), auto: e.autocomplete || '', ph: e.placeholder || '', label: (e.labels?.[0]?.innerText || e.getAttribute('aria-label') || '').slice(0, 60) }));
+  const f = x => (x.name + ' ' + x.auto + ' ' + x.ph + ' ' + x.label).toLowerCase();
+  const challenge = frames.some(x => /challenges\.cloudflare|turnstile|hcaptcha\.com|recaptcha\/(api2|enterprise)\/bframe|captcha-delivery|perimeterx|px-captcha|arkoselabs|funcaptcha/i.test(x.src) && x.w > 60 && x.h > 40)
+    || (text.length < 4000 && /performing security verification|verify you are (not a bot|human)|checking (if the site connection is secure|your browser)|just a moment\.\.\.|press (&|and) hold|are you a robot/i.test(text));
+  return {
+    url: location.href, challenge,
+    cardInputs: inputs.some(x => /cc-|card ?number|cardnumber|credit|card-number/.test(f(x))),
+    payFrames: frames.filter(x => /card|payment|pay|credit|secure|cvv|expir|number/i.test(x.title + ' ' + x.name + ' ' + x.src)).map(x => (x.src || x.title).slice(0, 90)),
+    guestFields: inputs.filter(x => /email|phone|tel|first|last|name/.test(f(x)) && !/search|promo|coupon|gift/.test(f(x))).length,
+    password: inputs.some(x => x.type === 'password'),
+    code: inputs.some(x => /one-time-code|verification|otp|\bcode\b/.test(f(x)) && !/promo|coupon|gift|zip|postal/.test(f(x))),
+    guestButton: [...document.querySelectorAll('button,[role=button],a')].some(e => vis(e) && /guest/i.test(e.innerText || '')),
+    payAtStore: /pay (at|in) (the )?(store|restaurant|pickup)|pay in person|cash at pickup/i.test(text),
+    text: text.replace(/\s+/g, ' ').slice(0, 300),
+  };
+}
+
+// Selects the first available choice in each required group that has nothing chosen yet.
+function chooseRequiredInPage() {
+  const vis = e => !!(e.offsetParent || e.getClientRects().length);
+  const scope = [...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')].filter(vis).pop() || document.body;
+  let n = 0;
+  const radios = [...scope.querySelectorAll('input[type=radio]')].filter(e => !e.disabled);
+  const names = [...new Set(radios.map(r => r.name).filter(Boolean))];
+  for (const nm of names) { const g = radios.filter(r => r.name === nm); if (!g.some(r => r.checked)) { (g[0].labels?.[0] || g[0]).click(); n++; } }
+  for (const c of scope.querySelectorAll('fieldset,[role=group],[role=radiogroup],section')) {
+    const head = (c.querySelector('legend,h2,h3,h4,[class*=title],[class*=header]')?.innerText || '') + ' ' + (c.innerText || '').slice(0, 160);
+    if (!/required|choose|select|pick/i.test(head)) continue;
+    const ins = [...c.querySelectorAll('input[type=checkbox],input[type=radio],[role=radio],[role=checkbox]')].filter(e => !e.disabled && vis(e.labels?.[0] || e));
+    if (!ins.length || ins.some(e => e.checked || e.getAttribute('aria-checked') === 'true')) continue;
+    (ins[0].labels?.[0] || ins[0]).click(); n++;
+  }
+  return n;
+}
+
+export const testCheckout = args => oneAtATime(() => testCheckoutNow(args));
+async function testCheckoutNow({ orderingUrl, maxMs = 150000 }) {
+  const steps = [];
+  const step = s => steps.push({ seq: steps.length + 1, ts: new Date().toISOString(), result: 'ok', ...s });
+  const t0 = Date.now();
+  const done = (ok, code, reason, extra = {}) => { step({ action: 'other', target: (ok ? 'PASS: ' : 'FAIL: ') + reason, result: ok ? 'ok' : 'error', detail: { code } }); return { ok, code, reason, steps, secs: Math.round((Date.now() - t0) / 1000), ...extra }; };
+  if (!CHROME) throw new Error('Chrome is not installed on this computer (set CHROME_PATH)');
+  const { default: puppeteer } = await import('puppeteer-core');
+  const browser = await puppeteer.launch({ executablePath: CHROME, headless: true, args: ['--no-first-run', '--disable-extensions'],
+                                          handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false, protocolTimeout: 120000 });
+  active.add(browser);
+  let platform = platformOf(orderingUrl);
+  try {
+    const page = await browser.newPage();
+    await page.setViewport({ width: 1280, height: 1800 });
+    page.on('dialog', d => d.dismiss().catch(() => {}));
+    const click = (re, avoid = FINAL_BUTTON) => page.evaluate((src, bad) => {
+      const r = new RegExp(src, 'i'), b = new RegExp(bad, 'i');
+      const el = [...document.querySelectorAll('button,[role=button],a,[role=link]')].reverse()
+        .find(e => e.getClientRects().length && !e.disabled && e.getAttribute('aria-disabled') !== 'true' && (e.innerText || e.getAttribute('aria-label') || '').length < 60 && r.test((e.innerText || e.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim()) && !b.test((e.innerText || e.getAttribute('aria-label') || '').trim()));
+      if (el) { el.click(); return (el.innerText || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim().slice(0, 50); }
+      return null;
+    }, re, avoid.source);
+    const state = async () => {
+      let s = await page.evaluate(checkoutStateInPage).catch(() => null);
+      for (const f of page.frames().filter(f => f !== page.mainFrame())) { // card fields often live in the processor's frame
+        const fs = await f.evaluate(checkoutStateInPage).catch(() => null);
+        if (fs && s) { s.cardInputs ||= fs.cardInputs; s.guestFields += fs.guestFields; s.challenge ||= fs.challenge; }
+      }
+      return s || {};
+    };
+    step({ action: 'navigate', url: orderingUrl, target: 'Ordering page' });
+    await politeWait(orderingUrl);
+    const resp = await page.goto(orderingUrl, { waitUntil: 'networkidle2', timeout: 60000 });
+    noteResponse(orderingUrl, resp?.status(), resp?.headers()['retry-after']);
+    if (resp && [403, 429, 503].includes(resp.status()) && (await state()).challenge) { noteBlocked(orderingUrl); return done(false, 'bot_check', 'Bot check on the ordering page'); }
+    await page.waitForNetworkIdle({ idleTime: 800, timeout: 15000 }).catch(() => {}); await sleep(2000); // sites that redirect after loading
+    platform = platformOf(page.url(), await page.content().catch(() => ''));
+    if ((await state()).challenge) { noteBlocked(orderingUrl); return done(false, 'bot_check', 'Bot check on the ordering page'); }
+    await page.evaluate(() => { const b = [...document.querySelectorAll('button')].find(x => /^(reject all|decline( all)?|necessary only|only necessary|accept( all)?)$/i.test(x.innerText.trim())); if (b) b.click(); }).catch(() => {});
+    for (let i = 0; i < 20; i++) { await page.evaluate(() => window.scrollBy(0, 1600)).catch(() => {}); await sleep(250); }
+    let data = await page.evaluate(extractInPage).catch(async () => { await sleep(3000); return page.evaluate(extractInPage); });
+    // The page may be inside an embedded ordering frame.
+    let frame = page.mainFrame();
+    if (data.items.length < 3) for (const f of page.frames().filter(f => f !== page.mainFrame() && /^https:/.test(f.url()))) {
+      const d = await f.evaluate(extractInPage).catch(() => null);
+      if (d && d.items.length > data.items.length) { data = d; frame = f; platform = platformOf(f.url()); }
+    }
+    if (frame !== page.mainFrame()) return done(false, 'embedded', 'Ordering runs inside an embedded frame (not tested)', { platform });
+    const items = selectItems(data.items, new Set()).filter(i => !i.soldOut).sort((a, b) => a.price - b.price);
+    step({ action: 'extract_menu', url: page.url(), target: 'Items on the ordering page', detail: { items: items.length } });
+    if (!items.length) return done(false, 'no_items', 'No orderable items found on the page', { platform });
+    const menuUrl = page.url();
+    const bagSig = () => page.evaluate(() => [...document.querySelectorAll('button,a,[role=button]')].filter(e => e.getClientRects().length && ((e.innerText || '') + (e.getAttribute('aria-label') || '')).length < 40 && !/^add/i.test((e.innerText || '').trim()) && /bag|cart|basket|order \(|checkout/i.test((e.innerText || '') + ' ' + (e.getAttribute('aria-label') || ''))).map(e => ((e.innerText || '') + (e.getAttribute('aria-label') || '')).replace(/\s+/g, ' ')).join('|')).catch(() => '');
+    // Add one item: cheapest few first (any item proves the checkout works).
+    let added = false, started = false;
+    for (const it of [...items.slice(0, 3), ...items.slice(Math.floor(items.length / 2), Math.floor(items.length / 2) + 2)]) {
+      if (Date.now() - t0 > maxMs * 0.6) break;
+      try {
+      if (page.url() !== menuUrl) { await page.goto(menuUrl, { waitUntil: 'networkidle2', timeout: 60000 }).catch(() => {}); for (let i = 0; i < 15; i++) { await page.evaluate(() => window.scrollBy(0, 1600)).catch(() => {}); await sleep(200); } }
+      await page.evaluate(extractInPage).catch(() => {});
+      const before = await bagSig();
+      const h = await page.$(`[data-lobby-card="${it.card}"]`);
+      if (!h) continue;
+      await h.evaluate(e => e.scrollIntoView({ block: 'center' }));
+      const target = (await h.$('[class*=name],img,[class*=title]')) || (await h.$('button')) || h;
+      await target.click().catch(() => {});
+      await sleep(2000);
+      if (page.url() !== menuUrl) { await page.waitForNetworkIdle({ idleTime: 600, timeout: 15000 }).catch(() => {}); await sleep(1500); }
+      step({ action: 'select_item', item_name: it.name, target: 'Opened ' + it.name });
+      for (let k = 0; k < 4 && !added; k++) {
+        const chosen = await page.evaluate(chooseRequiredInPage).catch(() => 0);
+        if (chosen) { step({ action: 'select_modifier', target: `Chose ${chosen} required option(s)` }); await sleep(600); }
+        const a = await click('^(add( item)?( to (bag|cart|order|basket))?|add\\b.*\\$\\s?\\d|add to (bag|cart|order).*)$');
+        if (!a) {
+          if (!started) { await closeDialog(page); await startTakeoutOrder(page, step); started = true; await page.evaluate(extractInPage).catch(() => {}); if (page.url() === menuUrl) { const h2 = await page.$(`[data-lobby-card="${it.card}"]`).catch(() => null); if (h2) { await h2.click().catch(() => {}); await sleep(2000); } } else await page.waitForNetworkIdle({ idleTime: 600, timeout: 15000 }).catch(() => {}); continue; }
+          break;
+        }
+        step({ action: 'add_to_cart', item_name: it.name, target: 'Pressed "' + a + '"' });
+        await sleep(2500);
+        // Some sites ask to start an order (pickup / ASAP) only now.
+        if (await page.evaluate(() => /pick ?up|takeout|carry ?out|asap|when would you like|order type/i.test([...document.querySelectorAll('[role=dialog],[aria-modal=true]')].map(d => d.innerText).join(' '))).catch(() => false)) {
+          await startTakeoutOrder(page, step); started = true; await sleep(1500);
+          const again = await click('^(add( item)?( to (bag|cart|order|basket))?|add\\b.*\\$\\s?\\d|add to (bag|cart|order).*)$'); if (again) await sleep(2500);
+        }
+        const after = await bagSig();
+        if (after !== before || /added|in your (bag|cart)|1 item|\(1\)/i.test(after)) { added = true; break; }
+      }
+      if (added) break;
+      await closeDialog(page);
+      } catch (e) { step({ action: 'error', target: 'Item attempt failed: ' + e.message.slice(0, 120), result: 'error' }); await sleep(2000); }
+    }
+    if ((await state()).challenge) return done(false, 'bot_check', 'Bot check while adding to the bag', { platform });
+    if (!added) return done(false, 'add_failed', 'Could not add an item to the bag automatically', { platform });
+    // Bag -> checkout (as a guest).
+    const toCheckout = async () => (await click('^(checkout|check out|proceed to checkout|continue to checkout|go to checkout|continue to (cart|payment)|review order)\\b')) || null;
+    let went = await toCheckout();
+    if (!went) { const b = await click('^(\\d+\\s*)?(bag|cart|basket|view (bag|cart|order)|my (bag|cart|order)|your (bag|cart|order)|shopping (bag|cart))\\b.{0,20}$'); if (b) { step({ action: 'view_cart', target: 'Opened "' + b + '"' }); await sleep(2500); } went = await toCheckout(); }
+    if (!went) return done(false, 'no_checkout', 'Could not find a checkout button', { platform });
+    step({ action: 'checkout', target: 'Pressed "' + went + '"' });
+    let s, guestTried = false;
+    for (let round = 0; round < 6; round++) {
+      await sleep(3500); await page.waitForNetworkIdle({ idleTime: 700, timeout: 12000 }).catch(() => {});
+      s = await state();
+      if (s.challenge) return done(false, 'bot_check', 'Bot check at checkout', { platform });
+      if (s.cardInputs || s.payFrames?.length) return done(true, 'ok', 'Guest checkout reaches card entry' + (s.guestFields ? ' (name/contact fields as a guest)' : ''), { platform, url: s.url });
+      if (s.code) return done(false, 'verification_code', 'Checkout asks for a code sent by text or email', { platform });
+      if (s.guestButton && !guestTried && !s.guestFields) { guestTried = true; const g = await click('(continue|check ?out|order) as (a )?guest|^guest( checkout)?$'); if (g) { step({ action: 'click', target: 'Chose "' + g + '"' }); continue; } }
+      if (s.password && !s.guestFields) return done(false, 'account_required', 'Checkout requires signing in to an account', { platform });
+      if (s.guestFields) { // test details only; nothing is submitted
+        const filled = await page.evaluate(() => {
+          const vis = e => !!(e.offsetParent || e.getClientRects().length); let n = 0;
+          const set = (el, v) => { const p = Object.getPrototypeOf(el); Object.getOwnPropertyDescriptor(p, 'value').set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); n++; };
+          for (const el of document.querySelectorAll('input')) {
+            if (!vis(el) || el.value) continue;
+            const k = ((el.name || '') + ' ' + (el.id || '') + ' ' + (el.autocomplete || '') + ' ' + (el.placeholder || '') + ' ' + (el.labels?.[0]?.innerText || '')).toLowerCase();
+            if (/card|cvv|cvc|expir|promo|coupon|gift|search|password/.test(k)) continue;
+            if (/email/.test(k)) set(el, 'kiosk.test@example.com'); else if (/phone|tel/.test(k)) set(el, '4155550100');
+            else if (/first|given/.test(k)) set(el, 'Kiosk'); else if (/last|family|surname/.test(k)) set(el, 'Test'); else if (/name/.test(k)) set(el, 'Kiosk Test');
+          }
+          return n;
+        });
+        if (filled) step({ action: 'type', target: `Filled ${filled} test contact field(s) (not a real person)` });
+        const c = await click('^(continue|next|continue to payment|proceed|save( and continue)?|go to payment|payment)\\b');
+        if (c) { step({ action: 'click', target: 'Pressed "' + c + '"' }); continue; }
+      }
+      const more = await toCheckout(); if (more) { step({ action: 'checkout', target: 'Pressed "' + more + '"' }); continue; }
+      break;
+    }
+    if (s?.payAtStore) return done(false, 'pay_at_store_only', 'Only pay-at-the-restaurant is offered', { platform });
+    return done(false, 'no_card_entry', 'Checkout did not reach card entry (' + (s?.text || '').slice(0, 120) + ')', { platform, url: s?.url });
+  } catch (e) {
+    return done(false, e instanceof RateLimited ? 'rate_limited' : 'error', e.message.slice(0, 200), { platform });
+  } finally {
+    active.delete(browser);
+    await browser.close().catch(() => {});
+  }
+}

@@ -2,7 +2,7 @@
 // schedule, plus the server clock so kiosks never depend on the device's own clock or time zone.
 // Locations and device assignments are edited in the local dashboard.
 import { sql, str, allow, isBot } from './_db.js';
-import { paymentsStatus, markup, servicePct } from './_mode.js';
+import { paymentsStatus, markup, servicePct, isLive } from './_mode.js';
 import { publishedMenus, menusVersion } from './_menu.js';
 
 export default async function handler(req, res) {
@@ -21,6 +21,11 @@ export default async function handler(req, res) {
   if (!loc && slug) [loc] = await sql`SELECT * FROM locations WHERE slug = ${slug}`;
   if (!loc) [loc] = await sql`SELECT * FROM locations WHERE slug = 'default'`;
   if (!loc) [loc] = await sql`SELECT * FROM locations ORDER BY id LIMIT 1`;
+  // Live kiosks only list restaurants where the ordering agent passed its checkout test.
+  if (loc && isLive() && Array.isArray(loc.restaurants)) {
+    const ready = new Set((await sql`SELECT idx FROM restaurants WHERE agent_ready`).map(r => r.idx));
+    loc = { ...loc, restaurants: loc.restaurants.filter(x => ready.has(x.r)) };
+  }
   res.status(200).json({
     server_now: Date.now(),
     payments: paymentsStatus(),

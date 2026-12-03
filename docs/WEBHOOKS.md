@@ -537,3 +537,35 @@ You never need to ask for a restaurant's ordering flow to be added. It happens a
 - **On the kiosk,** each restaurant's screens take on its brand color, with readable text chosen automatically. Its typeface is used only when it's openly licensed on Google Fonts. Ordering-platform default colors (such as Square's blue) are ignored.
 
 The dashboard must be running on this computer for this to work.
+
+## 9. Only restaurants the ordering agent can order from
+
+Orders are never placed by hand. A restaurant takes orders on a live kiosk only if the ordering agent has passed a
+**checkout test** there (`restaurants.agent_ready`).
+
+**The test** (`testCheckout` in `api/_menureader.js`, run through `api/_agentcheck.js`) is a dry run. It never pays
+and never places an order. It:
+1. opens the restaurant's ordering page and starts a pickup order;
+2. adds one item, choosing any required options;
+3. opens the bag and goes to checkout as a guest;
+4. fills test contact details if asked (`Kiosk Test`, `kiosk.test@example.com`, `415-555-0100`; never a real person's);
+5. stops as soon as card entry is visible.
+
+It never types card details, never presses a pay or place-order button, and stops at any bot check. Bot checks are
+never worked around. Each step is stored in the audit trail (`run_kind = 'checkout_test'`).
+
+| Result code | Meaning |
+|---|---|
+| `ok` | Guest checkout reaches card entry: the agent can order here |
+| `bot_check` | A bot check on the page or at checkout (e.g. Cloudflare on Toast and Popmenu) |
+| `account_required` | Checkout requires signing in |
+| `verification_code` | Checkout asks for a code sent by text or email |
+| `pay_at_store_only` | Only pay-at-the-restaurant is offered |
+| `add_failed`, `no_checkout`, `no_items`, `no_card_entry`, `embedded`, `error` | The test could not finish (often a limit of the test, not of the site) |
+
+**Where it applies**
+- **Discovery** puts a restaurant on a kiosk only if its menu reads cleanly **and** the checkout test passes.
+- **Live kiosks** (`/api/config`) list only `agent_ready` restaurants, and live checkout refuses any other restaurant before the card is touched.
+- **Weekly re-test:** the dashboard re-tests kiosk restaurants every `AGENT_RETEST_DAYS` (7) days, because sites change.
+- **Manual re-test:** "Test checkout" re-runs a restaurant at any time.
+- **One restaurant from the command line:** `node --env-file=.env scripts/checkout-test.mjs <ordering-url>`.
