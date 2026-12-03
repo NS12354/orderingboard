@@ -360,21 +360,34 @@ On the kiosk side, the board records a snapshot of the cart every time it change
 
 ---
 
-## 5. Restaurant discovery
+## 5. Restaurant discovery (radius search that auto-populates)
 
-Run it from the dashboard: **Restaurants & orders → Find nearby restaurants**. It works in five steps:
+Run it from the dashboard: **Restaurants & orders → Find nearby restaurants**. You set three things:
 
-1. **Geocode** the kiosk location's address with OpenStreetMap Nominatim. The coordinates are cached and cleared when the address changes.
-2. **Find the closest restaurants that list a website.** This uses OpenStreetMap through Overpass, with mirrors as fallback. If `GOOGLE_PLACES_API_KEY` is set, Google Places Nearby Search is used instead.
-3. **Open each website** and look for online ordering:
-   - on the restaurant's own site (an "Order online" style link or `/order` page);
-   - or through its direct-ordering provider: Toast, Square, Clover, ChowNow, Olo, Menufy, Owner, BentoBox, Popmenu, SpotOn and similar.
+- **Radius:** any value from 0.05 to 5 miles.
+- **What to add:** *all* restaurants with online ordering, the *closest N*, or *only list them*.
+- **Show on kiosk (optional):** put each restaurant on the location's kiosk once its menu reads cleanly.
 
-   **Delivery marketplaces are never used.** A restaurant whose only ordering is on Uber Eats, DoorDash or Grubhub is marked "marketplace only".
-4. **Auto-add the closest matches**, by default the closest 5 with online ordering. Each one gets its menu pulled through the menu webhook straight away.
-5. **Show them on a kiosk.** Discovered restaurants are not shown on any kiosk until you tick them, with drop times, in Locations & devices.
+The job runs in the background on this computer and shows its progress. It works in four steps.
 
-Only public `http(s)` hosts are fetched; private and local addresses are refused. Every URL fetched, including the map searches, is logged under Agent audit as a "Restaurant search" run.
+1. **Find restaurants on the map.**
+   - The location's address is geocoded and cached.
+   - The job finds every restaurant within the radius that lists a website: OpenStreetMap through Overpass, or Google Places when `GOOGLE_PLACES_API_KEY` is set.
+   - OpenStreetMap only knows restaurants that have a website tag. Google Places finds many more.
+2. **Check each website for online ordering.** It must be on the restaurant's own site or its own ordering provider.
+   - Delivery marketplaces are never used.
+   - Gift-card, catering, jobs, reservation and loyalty links are ignored.
+3. **Add each restaurant with its information.**
+   - Cuisine, phone and opening hours come from the map.
+   - The real street address comes from the restaurant's own pages.
+   - Distance is worked out from the location.
+   - A restaurant that's already known is linked to its existing entry, not duplicated.
+4. **Read the menu with options** (the built-in reader, section 6).
+   - A menu whose ordering page belongs to **another branch** is rejected; the page's address must be within about 1 mile of the restaurant.
+   - Sites behind a bot check are reported and left alone. Many Toast-hosted pages are like this.
+   - With "show on kiosk", only menus read cleanly are added to the kiosk.
+
+Every URL fetched is logged under **Agent audit**.
 
 ---
 

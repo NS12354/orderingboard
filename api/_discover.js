@@ -215,9 +215,14 @@ async function runDiscovery(loc, ref, { radius, limit, mode, addCount, showOnKio
               ${c.ordering_url || null}, ${c.platform || null}, ${c.status}, ${c.note || null}, ${ref}, now(), ${c.phone || null}, ${c.opening_hours || null})
       ON CONFLICT (location_id, source, source_id) DO UPDATE SET name = EXCLUDED.name, cuisine = EXCLUDED.cuisine, address = EXCLUDED.address,
         distance_m = EXCLUDED.distance_m, website = EXCLUDED.website, ordering_url = EXCLUDED.ordering_url, ordering_platform = EXCLUDED.ordering_platform,
-        status = CASE WHEN restaurant_candidates.status IN ('added', 'dismissed') THEN restaurant_candidates.status ELSE EXCLUDED.status END,
+        status = CASE WHEN restaurant_candidates.status = 'dismissed' THEN 'dismissed'
+                      WHEN restaurant_candidates.status = 'added' AND EXCLUDED.ordering_url IS NOT NULL THEN 'added'
+                      ELSE EXCLUDED.status END,
         note = EXCLUDED.note, run_ref = EXCLUDED.run_ref, checked_at = now(), phone = EXCLUDED.phone, opening_hours = EXCLUDED.opening_hours`;
   }
+  // A discovered restaurant whose website no longer has online ordering loses its (stale) ordering link.
+  await sql`UPDATE restaurants r SET ordering_url = NULL FROM restaurant_candidates c
+            WHERE c.run_ref = ${ref} AND c.restaurant_idx = r.idx AND c.ordering_url IS NULL AND r.source = 'discovered'`;
   const withOrdering = checked.filter(c => c.status === 'found').length;
   const toAdd = mode === 'none' ? [] : await sql`
     SELECT id FROM restaurant_candidates WHERE location_id = ${loc.id} AND run_ref = ${ref} AND status IN ('found', 'added')
