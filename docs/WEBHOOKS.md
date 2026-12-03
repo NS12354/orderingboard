@@ -500,3 +500,20 @@ How an order moves:
 The customer's phone shows "Placing your order…" until step 4, then the confirmation. Orders still waiting after 10 minutes turn red. Card holds expire after about 7 days.
 
 The Stripe key needs **PaymentIntents: write** to capture and release. This was verified with a never-confirmed $0.50 intent that was then canceled.
+
+---
+
+## 8. Automatic restaurant onboarding
+
+You never need to ask for a restaurant's ordering flow to be added. It happens automatically.
+
+- **Adding a restaurant** (dashboard **+ Add restaurant**, with either its website or its ordering page, or a restaurant search) reads straight away:
+  - its menu, prices, photos, real address and distance;
+  - every customization: removable pre-selected ingredients, choose N / up to N rules, and add-on prices measured from the site's own total;
+  - its logo and its brand color and typeface.
+- **A website alone is enough.** The restaurant's online-ordering page is found automatically.
+- **Changing** a restaurant's ordering link or website re-reads it.
+- **Every morning** at `AUTO_REFRESH_HOUR` (default 5 AM, local to the computer running the dashboard), all restaurants shown on an active kiosk are re-read. Never-read or stale menus are read as soon as they're noticed. A site whose read failed isn't retried for 24 hours.
+- **On the kiosk,** each restaurant's screens take on its brand color, with readable text chosen automatically. Its typeface is used only when it's openly licensed on Google Fonts. Ordering-platform default colors (such as Square's blue) are ignored.
+
+The dashboard must be running on this computer for this to work.
