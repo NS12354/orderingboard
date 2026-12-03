@@ -76,9 +76,16 @@ function extractInPage() {
   const all = [...heads.map(h => ({ h })), ...[...cards].map(([c, p]) => ({ c, p }))]
     .sort((a, b) => ((a.h || a.c).compareDocumentPosition(b.h || b.c) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
   let category = 'Menu', n = 0;
-  const items = [];
+  const items = [], notes = {};
   for (const x of all) {
-    if (x.h) { category = x.h.textContent.replace(/\s+/g, ' ').trim(); continue; }
+    if (x.h) {
+      category = x.h.textContent.replace(/\s+/g, ' ').trim();
+      // A short note right under a section heading (e.g. "Please mention level of spice (Mild, Medium or Spicy)").
+      const sib = x.h.nextElementSibling || x.h.parentElement?.nextElementSibling;
+      const t = sib && !sib.querySelector('[data-lobby-c]') ? sib.innerText.replace(/\s+/g, ' ').trim() : '';
+      if (t && t.length < 220) notes[category] = t;
+      continue;
+    }
     const c = x.c, priceText = x.p.textContent.trim();
     const nm = nameOf(c);
     const name = nm ? nm.t : '';
@@ -125,58 +132,169 @@ function extractInPage() {
     const og = document.querySelector('meta[property="og:image"],meta[name="og:image"]')?.content;
     return { logo, ogImage: og ? abs(og) : null };
   }
-  return { title: document.title, items, address, ...brandImagesInPage() };
+  return { title: document.title, items, address, notes, ...brandImagesInPage() };
 }
 
 
-// Runs inside the page: reads the option groups of the open item dialog. Returns null if no dialog is open.
+// Runs inside the page: reads the customization options of the open item (panel, dialog or item page).
+// Handles the common patterns: section headers followed by checkboxes / radios / dropdowns, rule text such as
+// "Select between 1 and 2", "Select up to 5", "1 required", "out of 7 maximum", pre-selected defaults, and
+// ingredient builders (sweetgreen-style "Add X" / "Remove X" buttons with "2/7" section limits).
+// Options whose price is only shown in the running total are marked needsPrice (measured afterwards).
 function readDialogInPage(itemName, wholePage) {
   const vis = e => e.getClientRects().length && getComputedStyle(e).visibility !== 'hidden';
   const norm = t => String(t || '').toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
-  const dialogs = [...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')].filter(vis)
-    .filter(d => norm(d.innerText).includes(norm(itemName).slice(0, 18)));
-  // Some sites open an item on its own page instead of a panel: then the page's main content is the "dialog".
-  const dlg = dialogs.sort((a, b) => a.innerText.length - b.innerText.length)[0]
-    || (wholePage && norm(document.body.innerText).includes(norm(itemName).slice(0, 18)) ? (document.querySelector('main') || document.body) : null);
-  if (!dlg) return null;
   const clean = t => String(t || '').replace(/\s+/g, ' ').trim();
-  const priceOf = t => { const m = String(t).match(/\+\s*\$?\s?(\d{1,3}(?:\.\d{1,2})?)/); return m ? Math.round(Number(m[1]) * 100) / 100 : 0; };
-  const groups = [], seen = new Set();
-  // A group is a set of checkbox/radio inputs that share a fieldset or option-group container.
-  const sets = [...dlg.querySelectorAll('fieldset')].filter(fs => fs.querySelector('input[type=checkbox],input[type=radio]'));
-  if (!sets.length) { // no fieldsets: group radio inputs by name
-    const byName = new Map();
-    for (const i of dlg.querySelectorAll('input[type=checkbox],input[type=radio]')) { const k = i.name || i.closest('[class*=group],[class*=option]')?.className || 'g'; if (!byName.has(k)) byName.set(k, []); byName.get(k).push(i); }
-    for (const ins of byName.values()) sets.push({ fake: true, inputs: ins, el: ins[0].closest('[class*=group],[class*=modifier],[class*=option-form]') || ins[0].parentElement.parentElement });
+  const key = norm(itemName).slice(0, 18);
+  const dialogs = [...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')].filter(vis)
+    .filter(d => !/cookie/i.test(d.innerText.slice(0, 200)) && norm(d.innerText).includes(key));
+  // On an item's own page, read the whole page (sites keep unrelated hidden dialogs around).
+  const root = wholePage ? (norm(document.body.innerText).includes(key) ? document.body : null)
+    : dialogs.sort((a, b) => a.innerText.length - b.innerText.length)[0] || null;
+  if (!root) return null;
+  const SKIP_GROUP = /how to get it|order type|pickup|delivery|fulfil|special instruction|quantity|tip\b|gratuity|schedule|order time|when/i;
+  const money = t => { const m = String(t).match(/\+\s*\$?\s?(\d{1,3}(?:\.\d{1,2})?)/) || String(t).match(/\$\s?(\d{1,3}\.\d{2})/); return m ? Math.round(Number(m[1]) * 100) / 100 : null; };
+  const rules = t => {
+    t = clean(t); let min = null, max = null, m;
+    if ((m = t.match(/select between (\d+) and (\d+)/i))) { min = +m[1]; max = +m[2]; }
+    else if ((m = t.match(/(?:select|choose|pick) a total of (\d+)/i))) { min = 1; max = +m[1]; }
+    else if ((m = t.match(/out of (\d+) maximum/i)) || (m = t.match(/(?:select|choose|pick)? ?up to (\d+)/i))) max = +m[1];
+    if ((m = t.match(/(\d+) required/i))) min = Math.max(min || 0, +m[1]);
+    else if (min == null && /\brequired\b/i.test(t) && !/\boptional\b/i.test(t)) min = 1;
+    if (/\boptional\b/i.test(t) && !/\brequired\b/i.test(t)) min = 0;
+    return { min, max };
+  };
+  const tidy = t => clean(t).replace(/\b(optional|required|completed)\b/gi, '').replace(/select between \d+ and \d+|select up to \d+|(?:select|choose|pick) a total of \d+|\d+ required|\d+ options? selected out of \d+ maximum\.?|select an option|select one/gi, '')
+    .replace(/[•*]+/g, ' ').replace(/^\s*option\s+/i, '').replace(/^\s*\d+(\.\d+)?\.\s+/, '').replace(/\s+/g, ' ').trim().replace(/[-–:]+$/, '').trim();
+
+  // 1) Ingredient builder: "Add X" buttons for extra ingredients, "Increase quantity of X" for included ones,
+  //    grouped under big section headings whose limits show as "2/7".
+  const builderBtns = [...root.querySelectorAll('button,[role=button]')].filter(vis).map(b => ({ b, l: b.getAttribute('aria-label') || '' }))
+    .filter(x => /^(Add (?!\d+ .* to your bag)(?!(bases?|toppings?|premiums?|dressings?|bread|sides?|proteins?|extras?)$).+|Increase quantity of .+|Remove .+)$/i.test(x.l));
+  if (builderBtns.length >= 6) {
+    const limits = new Map();
+    for (const e of root.querySelectorAll('*')) if (vis(e) && e.children.length === 0 && /^\d+\/\d+$/.test(e.textContent.trim())) {
+      const box = e.parentElement?.parentElement; const name = box && clean(box.innerText).split(/\s+\d+\/\d+/)[0].split(/ (?=Portions)/)[0];
+      if (name && name.length < 40) limits.set(norm(name), +e.textContent.trim().split('/')[1]);
+    }
+    const heads = [...root.querySelectorAll('*')].filter(e => vis(e) && e.children.length === 0 && limits.has(norm(e.textContent)) && parseFloat(getComputedStyle(e).fontSize) >= 20);
+    const groups = new Map();
+    for (const { b, l } of builderBtns) {
+      const h = heads.filter(x => x.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING).pop();
+      if (!h) continue;
+      const g = clean(h.textContent);
+      const inc = /^(Increase quantity of|Remove) /i.test(l);
+      const name = clean(l.replace(/^(Increase quantity of|Remove|Add) /i, '').replace(/\s*\(current quantity: \d+\)\s*$/i, ''));
+      if (!groups.has(g)) groups.set(g, { name: g, min: 0, max: limits.get(norm(g)) || 1, options: [], builder: true });
+      const grp = groups.get(g);
+      const ex = grp.options.find(o => o.name === name);
+      if (ex) { if (inc) { ex.checked = true; ex.needsPrice = false; } } else grp.options.push({ name, price: 0, available: !b.disabled, checked: inc, needsPrice: !inc });
+    }
+    const list = [...groups.values()].filter(g => g.options.length);
+    if (list.length) return { groups: list.map(g => ({ ...g, max: Math.max(g.max, g.options.filter(o => o.checked).length, 1) })) };
   }
-  for (const s of sets) {
-    const inputs = s.fake ? s.inputs : [...s.querySelectorAll('input[type=checkbox],input[type=radio]')];
-    const box = s.fake ? s.el : (s.closest('[class*=option-form],[class*=option-group],[class*=modifier-group],[class*=modifier],section') || s.parentElement);
-    const header = box.querySelector('[class*=name-string],[class*=group-name],[class*=group-title],[class*=modifier-name],h3,h4,h5,legend');
-    let name = clean(header ? header.innerText : (s.querySelector && s.querySelector('legend')?.innerText) || '').replace(/^option\s+/i, '').replace(/\d+\s+required.*$/i, '').trim();
-    if (!name || name.length > 80) continue;
-    const text = clean(box.innerText);
-    const reqM = text.match(/(\d+)\s+required/i) || text.match(/(?:choose|select|pick)\s+(\d+)\b(?!\s*(?:or|max))/i);
-    const required = !!reqM || /\brequired\b/i.test(box.className) && !/\boptional\b/i.test(box.className);
-    const min = reqM ? Number(reqM[1]) : required ? 1 : 0;
-    const maxM = text.match(/out of (\d+) maximum/i) || text.match(/up to (\d+)/i) || text.match(/max(?:imum)?\s*(\d+)/i);
-    const radios = inputs.every(i => i.type === 'radio');
-    const options = inputs.map(i => {
-      const lab = (i.labels && i.labels[0]) || i.closest('label') || i.parentElement;
-      const valEl = lab.querySelector('[class*=option-value],[class*=option-name],[class*=name]');
-      const nm = clean(valEl ? valEl.innerText : (i.value && i.value !== 'on' ? i.value : lab.innerText)).replace(/\+\s*\$?\s?\d+(\.\d{1,2})?/, '').trim();
-      return { name: nm, price: priceOf(lab.innerText), available: !i.disabled && !/sold out|unavailable/i.test(lab.innerText), checked: i.checked };
-    }).filter(o => o.name && o.name.length <= 80);
+
+  // 2) Sections with checkboxes / radios / dropdowns. Each control belongs to the nearest section header above it.
+  const HEADER = 'legend,h2,h3,h4,h5,h6,[role=heading],button,[class*=group-name],[class*=group-title],[class*=modifier-name],[class*=name-string],[class*=option-group] > [class*=header],[class*=title]';
+  const controls = [...root.querySelectorAll('input[type=checkbox],input[type=radio],select')].filter(c => vis(c) || (c.labels && [...c.labels].some(vis)));
+  const headers = [...root.querySelectorAll(HEADER)].filter(h => vis(h) && !h.closest('label') && !h.querySelector('input,select') && clean(h.innerText).length > 1 && clean(h.innerText).length < 160
+    && !/^(add to|close|back|cancel|increment|decrement|more|done|save)/i.test(clean(h.innerText)) && !/\$\s?\d+\.\d{2}\s*$/.test(clean(h.innerText)) && norm(h.innerText) !== norm(itemName));
+  const groups = new Map(), visibleHead = new Map();
+  for (const c of controls) {
+    const h = headers.filter(x => x.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING).pop();
+    const fs = c.closest('fieldset');
+    const head = (fs && fs.querySelector('legend')) && (!h || fs.contains(h) === false) ? fs.querySelector('legend') : h;
+    if (!head) continue;
+    if (!groups.has(head)) groups.set(head, []);
+    groups.get(head).push(c);
+    // Rules ("1 required", "out of 1 maximum") sit around the visible header, which for a fieldset is the last
+    // header before the fieldset (its own legend is often an invisible screen-reader label).
+    const outer = fs ? headers.filter(x => !fs.contains(x) && (x.compareDocumentPosition(fs) & Node.DOCUMENT_POSITION_FOLLOWING)).pop() : null;
+    if (outer) visibleHead.set(head, outer); else if (h && h !== head) visibleHead.set(head, h);
+  }
+  const out = [], seen = new Set();
+  for (const [head, ctrls] of groups) {
+    // Rule text sits in the header or just below it (e.g. "1 required", "0 options selected out of 7 maximum").
+    const rh = visibleHead.get(head) || head;
+    let box = rh.parentElement; while (box && box !== root && !ctrls.every(c => box.contains(c))) box = box.parentElement;
+    const boxText = clean((box || rh).innerText), at = Math.max(0, boxText.indexOf(clean(rh.innerText).slice(0, 30)));
+    const ruleText = clean(rh.innerText) + ' ' + clean(head.innerText) + ' ' + boxText.slice(at, at + 220);
+    let name = tidy(head.innerText);
+    if (!name || name.length > 80 || SKIP_GROUP.test(name) || seen.has(norm(name))) continue;
+    let { min, max } = rules(ruleText);
+    const options = [];
+    let radios = true, selectName;
+    for (const c of ctrls) {
+      if (c.tagName === 'SELECT') {
+        radios = true;
+        selectName = clean((c.labels && c.labels[0] && c.labels[0].innerText) || c.getAttribute('aria-label') || '') || null;
+        min = Math.max(min || 0, 1); // a dropdown always submits one choice
+        for (const o of c.options) {
+          const t = clean(o.text); if (!o.value || /^select/i.test(t)) continue;
+          const pr = money(t);
+          options.push({ name: t.replace(/\(?\+?\s*\$\s?\d+(\.\d{2})?\)?/, '').trim(), price: pr ?? 0, available: !o.disabled, checked: false, needsPrice: pr == null, select: true, value: o.value });
+        }
+        continue;
+      }
+      if (c.type !== 'radio') radios = false;
+      const lab = (c.labels && c.labels[0]) || c.closest('label') || c.parentElement;
+      const valEl = lab.querySelector('[class*=option-value],[class*=option-name],[class*=name],[class*=title]');
+      let nm = clean(valEl ? valEl.innerText : (c.value && c.value !== 'on' && !/^[A-Z0-9]{16,}$/.test(c.value) ? c.value : lab.innerText));
+      nm = nm.replace(/\(?\s*\+?\s*\$?\s?\d{1,3}\.\d{2}\s*\)?/g, '').replace(/\+\s*\d{1,3}(\.\d{1,2})?$/, '').replace(/\(sold out\)/i, '').replace(/\s*\d{2,4}\s*cal\b.*$/i, '').trim();
+      if (!nm || nm.length > 80) continue;
+      // The price may sit outside the label: in an aria-describedby element or elsewhere in the option's own row.
+      const described = (c.getAttribute('aria-describedby') || '').split(/\s+/).map(id => id && document.getElementById(id)).filter(Boolean).map(e => e.innerText).join(' ');
+      let row = c; while (row.parentElement && row.parentElement !== root && row.parentElement.querySelectorAll('input,select').length === 1) row = row.parentElement;
+      const info = lab.innerText + ' ' + described + ' ' + (row !== c ? row.innerText : '');
+      options.push({ name: nm, price: money(lab.innerText) ?? money(described) ?? money(row.innerText) ?? 0, available: !c.disabled && !/sold out|unavailable/i.test(info), checked: c.checked });
+    }
     if (!options.length) continue;
-    // "Comes with" lists (every option already ticked, no prices) are ingredients to remove, not choices: skip.
-    if (options.every(o => o.checked) && options.every(o => !o.price)) continue;
-    const key = norm(name);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const max = radios ? 1 : Math.max(1, Math.min(maxM ? Number(maxM[1]) : options.length, options.length));
-    groups.push({ name, min: Math.min(min, max), max, options: options.map(({ checked, ...o }) => o) });
+    if (ctrls.length === 1 && ctrls[0].tagName === 'SELECT') name = tidy(selectName || '') || (/sake|wine|beer|cup/i.test(name) ? 'Choose an option' : name);
+    seen.add(norm(name));
+    const n = options.length;
+    max = radios ? 1 : Math.max(1, Math.min(max ?? n, n));
+    min = Math.min(min ?? 0, max);
+    out.push({ name, min, max, options });
   }
-  return { groups };
+  return { groups: out };
+}
+
+// Reads the item's running total (the "Add to order $18.50" / "Continue $15.95" button).
+function readTotalInPage() {
+  const b = [...document.querySelectorAll('button,[role=button]')].filter(e => e.getClientRects().length)
+    .map(e => e.innerText.replace(/\s+/g, ' ')).find(t => /(add to (order|cart|bag)|add item|continue|update)/i.test(t) && /\$\s?\d/.test(t));
+  // Animated price counters render digits separately ("$ 1 8 . 4 5"): read the digits, ignoring spaces.
+  const m = b && (b.match(/\$\s*((?:\d\s*){1,4}\.\s*\d\s*\d)/) || b.match(/\$\s?(\d{1,4})(?!\s*\d)/));
+  return m ? Number(m[1].replace(/\s+/g, '')) : null;
+}
+
+// Measures prices that only show in the running total: tries each option on the page, reads the total, undoes it.
+// Nothing is added to a bag. Prices are cached per restaurant by option name (the same add-on costs the same).
+async function measurePrices(page, groups, cache) {
+  const total = () => page.evaluate(readTotalInPage).catch(() => null);
+  const base = await total();
+  if (base == null) return;
+  for (const g of groups) {
+    for (const o of g.options.filter(o => o.needsPrice)) {
+      const k = g.name + '|' + o.name;
+      if (cache.has(k)) { o.price = cache.get(k); continue; }
+      let delta = null;
+      if (o.select) {
+        const before = await page.evaluate(v => { const s = [...document.querySelectorAll('select')].find(x => [...x.options].some(o => o.value === v)); if (!s) return null; const old = s.value; s.value = v; s.dispatchEvent(new Event('input', { bubbles: true })); s.dispatchEvent(new Event('change', { bubbles: true })); return old; }, o.value).catch(() => null);
+        await sleep(350);
+        const t = await total(); if (t != null) delta = Math.round((t - base) * 100) / 100;
+        await page.evaluate((v, old) => { const s = [...document.querySelectorAll('select')].find(x => [...x.options].some(o => o.value === v)); if (s) { s.value = old ?? ''; s.dispatchEvent(new Event('change', { bubbles: true })); } }, o.value, before).catch(() => {});
+      } else if (g.builder) {
+        const ok = await page.evaluate(n => { const b = [...document.querySelectorAll('button,[role=button]')].find(x => x.getAttribute('aria-label') === 'Add ' + n); if (!b || b.disabled) return false; b.click(); return true; }, o.name).catch(() => false);
+        if (!ok) continue;
+        await sleep(300);
+        const t = await total(); if (t != null) delta = Math.round((t - base) * 100) / 100;
+        await page.evaluate(n => { const b = [...document.querySelectorAll('button,[role=button]')].find(x => ['Remove ' + n, 'Decrease quantity of ' + n].some(l => (x.getAttribute('aria-label') || '').startsWith(l))); if (b) b.click(); }, o.name).catch(() => {});
+        await sleep(250);
+      }
+      if (delta != null && delta >= 0 && delta < 100) { o.price = delta; cache.set(k, delta); }
+    }
+  }
 }
 
 async function closeDialog(page) {
@@ -201,7 +319,7 @@ async function startTakeoutOrder(page, step) {
   const a = await click('^(start (your )?order|order now|begin order|start)$'); await sleep(1200);
   const b = await click('^(take ?out|pick ?up|carry ?out)$');
   const c = await click('^(asap|as soon as possible|now)$'); await sleep(400);
-  const d = (await click('^start your order!?$')) || (await click('^(continue|confirm|save|done|start ordering)$')); await sleep(3000);
+  const d = (await click('^start your order!?$')) || (await click('^(continue|confirm|save|done|start ordering|start order)$')); await sleep(3000);
   await page.keyboard.press('Escape').catch(() => {});
   await page.mouse.click(5, 900).catch(() => {});
   await sleep(500);
@@ -233,9 +351,18 @@ async function readAllOptions(page, cards, step, onProgress) {
     }
     return last;
   };
+  const priceCache = new Map();
+  // Cookie banners cover the page: decline them (the reader needs no cookies).
+  await page.evaluate(() => { const b = [...document.querySelectorAll('button')].find(x => /^(reject all|decline( all)?|necessary only|only necessary)$/i.test(x.innerText.trim())); if (b) b.click(); }).catch(() => {});
   let started = false, misses = 0, done = 0, emptyRun = 0;
   const menuUrl = page.url();
-  for (const it of cards) {
+  // Second pass: items that didn't open the first time get one more try (only if this site's items do open).
+  const queue = [...cards];
+  for (let qi = 0; qi < queue.length; qi++) {
+    const it = queue[qi];
+    if (qi === cards.length && !out.size) break;
+    if (qi === cards.length - 1) queue.push(...cards.filter(c => !out.has(c.card) && c !== it));
+    if (qi >= cards.length && out.has(it.card)) continue;
     await sleep(OPTION_GAP_MS);
     if (page.url() !== menuUrl) { // came back from an item page: reload the menu
       await politeWait(menuUrl);
@@ -243,9 +370,19 @@ async function readAllOptions(page, cards, step, onProgress) {
       for (let i = 0; i < 25; i++) { await page.evaluate(() => window.scrollBy(0, 1600)); await sleep(200); }
     }
     if (!(await openCard(it.card))) { misses++; continue; }
-    await sleep(600);
+    await sleep(900);
+    // Nothing opened? Click the item's name text itself (some cards only react there).
+    if (page.url() === menuUrl && !(await page.evaluate(n => [...document.querySelectorAll('[role=dialog],[aria-modal=true],dialog[open]')].some(d => d.getClientRects().length && d.innerText.toLowerCase().includes(n.toLowerCase().slice(0, 15))), it.name).catch(() => false))) {
+      await page.evaluate((n, c) => { const card = document.querySelector(`[data-lobby-card="${c}"]`) || document.body; const el = [...card.querySelectorAll('*')].find(e => e.children.length === 0 && e.textContent.trim() === n); if (el) (el.closest('a,button,[role=button]') || el).click(); }, it.name, it.card).catch(() => {});
+      await sleep(1200);
+    }
     const onItemPage = page.url() !== menuUrl;
-    if (onItemPage) await page.waitForNetworkIdle({ idleTime: 500, timeout: 15000 }).catch(() => {});
+    if (onItemPage) { // item pages load slowly and render sections lazily: wait, then scroll through it
+      await page.waitForNetworkIdle({ idleTime: 500, timeout: 15000 }).catch(() => {});
+      await sleep(1500);
+      for (let k = 0; k < 6; k++) { await page.evaluate(() => window.scrollBy(0, 1200)); await sleep(200); }
+      await page.evaluate(() => window.scrollTo(0, 0)); await sleep(300);
+    }
     let r = await tryRead(it, onItemPage);
     if (!r && !started) {
       await closeDialog(page);
@@ -254,11 +391,13 @@ async function readAllOptions(page, cards, step, onProgress) {
       await openCard(it.card);
       r = await tryRead(it);
     }
+    if (process.env.MENU_DEBUG) console.error('[reader]', it.name, '| url', page.url().slice(0, 80), '| item page', onItemPage, '| groups', r ? r.groups.map(g => g.name + ':' + g.options.length).join(', ') : 'none');
+    if (r && r.groups.some(g => g.options.some(o => o.needsPrice))) await measurePrices(page, r.groups, priceCache);
     if (r) { out.set(it.card, r.groups); misses = 0; emptyRun = r.groups.length ? 0 : emptyRun + 1; } else misses++;
     if (onItemPage) await page.goBack({ waitUntil: 'networkidle2', timeout: 30000 }).catch(() => {});
     else await closeDialog(page);
     done++;
-    if (onProgress && done % 10 === 0) onProgress(done, cards.length);
+    if (onProgress && done % 10 === 0) onProgress(Math.min(done, cards.length), cards.length);
     if (misses >= 8 && out.size === 0) break; // this site's items don't open an options view
     // Items open but none has option groups (e.g. an ingredient builder): stop instead of loading every item page.
     if (emptyRun >= 6 && ![...out.values()].some(g => g.length)) { step({ action: 'other', target: 'This site has no option groups to read; items use the standard recipe' }); break; }
@@ -435,9 +574,15 @@ async function readMenuNow({ orderingUrl, website, options = true, onProgress, o
     let id = slug(it.name) || createHash('sha1').update(it.name).digest('hex').slice(0, 10);
     while (ids.has(id)) id += '-2';
     ids.add(id);
-    const groups = (optionMap.get(it.card) || []).slice(0, 15).map(g => ({
+    // Section notes that ask for a choice ("mention level of spice (Mild, Medium or Spicy)") become a required choice.
+    const note = (data.notes || {})[it.category] || '';
+    const nm = note.match(/(spice|heat|spicy)[^.()]*\(([^)]{3,80})\)/i) || note.match(/(spice level)[^:]*:\s*([^.]{3,80})/i);
+    const noteGroups = nm && !(optionMap.get(it.card) || []).some(g => /spice|heat/i.test(g.name))
+      ? [{ name: 'Spice level', min: 1, max: 1, options: nm[2].split(/,|\bor\b|\//i).map(x => x.trim()).filter(x => x && x.length < 30).map(x => ({ name: x.replace(/^\w/, ch => ch.toUpperCase()), price: 0, available: true })) }]
+      : [];
+    const groups = [...noteGroups, ...(optionMap.get(it.card) || [])].slice(0, 15).map(g => ({
       name: (g.name.length > 40 && g.name.includes('(') ? g.name.slice(0, g.name.indexOf('(')).trim() : g.name).slice(0, 60), required: g.min > 0, min_select: g.min, max_select: g.max,
-      options: g.options.slice(0, 40).map(o => ({ name: o.name, price: Math.min(o.price, 100), available: o.available })),
+      options: g.options.slice(0, 40).map(o => ({ name: o.name, price: Math.min(o.price, 100), available: o.available, ...(o.checked ? { default: true } : {}) })),
     })).filter(g => g.options.some(o => o.available) || !g.required);
     if (groups.length) withOptions++;
     const cat = /^(featured items|all items)$/i.test(it.category.trim()) ? 'Popular' : it.category; // names the kiosk reserves

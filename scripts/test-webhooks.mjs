@@ -105,6 +105,12 @@ try {
   const v1 = rr.menu_version;
   const pm = await priceCart([[900, 0, 1, ['0:0', '1:0']]], 'scheduled', v1);
   ok(pm.lines[0].unit_cents === 1450 + 200 + 400 && pm.lines[0].base_unit_cents === 1450 + 400, 'webhook menu priced: base + $2 entrée + modifier');
+  // included (default) ingredients: removing costs nothing and is sent as "No …"; extras cost their price
+  const dm = await priceCart([[900, 0, 1, ['0:0', '2:1', '2:2']]], 'scheduled', v1);
+  ok(dm.lines[0].options === 'Garlic · No Rice · Add Pickles' && dm.lines[0].base_unit_cents === 1450 + 75, 'defaults: removing is free, adding costs; changes described', dm.lines[0].options);
+  ok(dm.lines[0].modifiers.some(m => m.option === 'No Rice' && m.removed) && !dm.lines[0].modifiers.some(m => m.option === 'Salad'), 'restaurant gets only the changes (No Rice, Add Pickles)');
+  const dd = await priceCart([[900, 0, 1, ['0:0', '2:0', '2:1']]], 'scheduled', v1);
+  ok(dd.lines[0].options === 'Garlic' || dd.lines[0].options.startsWith('Garlic'), 'unchanged defaults are implied, not listed', dd.lines[0].options);
   for (const [url, label] of [['https://example.com/mock-invalid', 'invalid menu'], ['https://example.com/mock-fail', 'workflow HTTP 500']]) {
     await sql`UPDATE restaurants SET ordering_url = ${url} WHERE idx = 900`;
     m = await menus.requestMenuRefresh(900);

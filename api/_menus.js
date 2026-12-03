@@ -71,11 +71,13 @@ export function validateMenu(data, existing = {}) {
         gr.options.forEach((o, oi) => {
           if (!isStr(o?.name, 80)) return err(`${gw}.options[${oi}].name is missing`);
           if (!isPrice(o.price ?? 0, 100)) return err(`${gw}.options[${oi}].price must be 0–100`);
-          if (o.available !== false) opts.push({ name: o.name.trim(), price: o.price ?? 0 });
+          // A pre-selected (default) option is part of the item's price, so it never adds to the price.
+          if (o.available !== false) opts.push(o.default === true ? { name: o.name.trim(), price: 0, d: 1 } : { name: o.name.trim(), price: o.price ?? 0 });
         });
         const max = gr.max_select ?? 1;
         if (!Number.isInteger(max) || max < 1 || max > gr.options.length) err(`${gw}.max_select must be 1–${gr.options.length}`);
         const min = gr.min_select ?? (gr.required ? 1 : 0);
+        if (opts.filter(o => o.d).length > max) err(`${gw} has more default options than max_select`);
         if (!Number.isInteger(min) || min < 0 || min > max) err(`${gw}.min_select must be 0–max_select`);
         if (min > 0 && opts.length < min && it.available) err(`${gw} needs ${min} choice(s) but has only ${opts.length} available`);
         if (opts.length) {

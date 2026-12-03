@@ -56,7 +56,8 @@ const sampleMenu = name => ({
     { name: 'Mains', items: [
       { id: 'm1', name: 'Grilled Chicken Plate', description: 'Chicken, rice and salad.', base_price: 14.5, kind: 'entree', available: true,
         modifier_groups: [{ name: 'Sauce', required: true, max_select: 1, options: [{ name: 'Garlic', price: 0, available: true }, { name: 'Spicy', price: 0, available: true }] },
-                          { name: 'Add-ons', required: false, max_select: 2, options: [{ name: 'Extra chicken', price: 4, available: true }, { name: 'Avocado', price: 2, available: true }, { name: 'Feta', price: 1.5, available: false }] }] },
+                          { name: 'Add-ons', required: false, max_select: 2, options: [{ name: 'Extra chicken', price: 4, available: true }, { name: 'Avocado', price: 2, available: true }, { name: 'Feta', price: 1.5, available: false }] },
+                          { name: 'Comes with', required: false, max_select: 3, options: [{ name: 'Rice', price: 0, available: true, default: true }, { name: 'Salad', price: 0, available: true, default: true }, { name: 'Pickles', price: 0.75, available: true }] }] },
       { id: 'm2', name: 'Falafel Bowl', description: 'Falafel, hummus and pickles.', base_price: 12.95, kind: 'entree', available: true, modifier_groups: [] },
       { id: 'm3', name: 'Seasonal Special', description: 'Sold out today.', base_price: 16, kind: 'entree', available: false, modifier_groups: [] },
     ] },

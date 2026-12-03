@@ -30,7 +30,7 @@ export function buildCatalog(rows, entreeMarkup = markup()) {
   vm.runInNewContext(source() + `
     ;ENTREE_MARKUP = ${JSON.stringify(entreeMarkup)};
     for (const [i, m, v] of __pub) R[i] = Object.assign({}, m, { version: v });
-    globalThis.__m = { R, getGroups, itemKind, kioskPrice, TAX_RATE, ASAP_FEE };`, ctx);
+    globalThis.__m = { R, getGroups, itemKind, kioskPrice, describeMods, TAX_RATE, ASAP_FEE };`, ctx);
   if (ctxCache.size > 4) ctxCache.delete(ctxCache.keys().next().value);
   ctxCache.set(key, ctx.__m);
   return ctx.__m;
@@ -54,7 +54,7 @@ export async function priceCart(cart, delivery, menuVersion) {
   return priceWith(m, cart, delivery);
 }
 
-export function priceWith({ R, getGroups, itemKind, kioskPrice, TAX_RATE, ASAP_FEE }, cart, delivery) {
+export function priceWith({ R, getGroups, itemKind, kioskPrice, describeMods, TAX_RATE, ASAP_FEE }, cart, delivery) {
   if (!Array.isArray(cart) || !cart.length || cart.length > 30) throw new Error('Cart is empty or too large');
   const r = cart[0][0];
   if (!R[r]) throw new Error('Unknown restaurant');
@@ -83,14 +83,18 @@ export function priceWith({ R, getGroups, itemKind, kioskPrice, TAX_RATE, ASAP_F
       if (!g.multi && n > 1) throw new Error(`Only one ${g.name.toLowerCase()} allowed`);
       if (g.max && n > g.max) throw new Error(`Up to ${g.max} ${g.name.toLowerCase()} allowed`);
     });
-    const chosen = [...picked].flatMap(([g, os]) => os.map(o => ({ group: groups[g].name, option: groups[g].options[o].name, price_cents: cents(groups[g].options[o].price) })));
+    // Only changes are sent to the restaurant: added options, and removed defaults as "No …". Unchanged defaults are implied.
+    const chosen = [...picked].flatMap(([g, os]) => os.filter(o => !groups[g].options[o].def)
+      .map(o => ({ group: groups[g].name, option: groups[g].options[o].name, price_cents: cents(groups[g].options[o].price) })));
+    const removed = groups.flatMap((g, gi) => g.options.map((o, oi) => ({ o, oi })).filter(({ o, oi }) => o.def && !(picked.get(gi) || []).includes(oi))
+      .map(({ o }) => ({ group: g.name, option: 'No ' + o.name, price_cents: 0, removed: true })));
     const modCents = chosen.reduce((s, o) => s + o.price_cents, 0);
     const unit = cents(kioskPrice(ri, j)) + modCents;          // what the customer pays
     const baseUnit = cents(it[1]) + modCents;                  // what the restaurant charges
     return {
       item: it[0], item_id: it[5]?.id || `${ri}:${j}`, kind: itemKind(ri, j), qty,
-      options: chosen.map(o => o.option).join(' · ') || 'Standard',
-      modifiers: chosen.map(o => ({ group: o.group, option: o.option, base_price: o.price_cents / 100 })),
+      options: describeMods(groups, mods),
+      modifiers: [...removed, ...chosen].map(o => ({ group: o.group, option: o.option, base_price: o.price_cents / 100, ...(o.removed ? { removed: true } : {}) })),
       unit_cents: unit, line_cents: unit * qty, base_unit_cents: baseUnit, base_line_cents: baseUnit * qty,
     };
   });
