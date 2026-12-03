@@ -473,7 +473,8 @@ for (const sig of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.once(sig, () => {
   process.exit(0);
 });
 
-async function readMenuNow({ orderingUrl, website, options = true, onProgress, optionLimit = Infinity }) {
+async function readMenuNow({ orderingUrl, website, options = true, onProgress, onStart, optionLimit = Infinity }) {
+  if (onStart) await onStart();
   const steps = [];
   const step = s => steps.push({ seq: steps.length + 1, ts: new Date().toISOString(), result: 'ok', ...s });
   if (!CHROME) throw new Error('Chrome is not installed on this computer (set CHROME_PATH)');

@@ -168,7 +168,7 @@ export async function requestMenuRefresh(idx, opts = {}) {
 
   // Rate limits: one refresh at a time per restaurant, and not more than once every MENU_REFRESH_COOLDOWN_MIN.
   const cooldown = Number(process.env.MENU_REFRESH_COOLDOWN_MIN) || 5;
-  if (row.refresh_status === 'refreshing' && row.refresh_requested_at > new Date(Date.now() - 15 * 60e3)) return { ok: false, error: 'A refresh is already running for this restaurant' };
+  if (row.refresh_status === 'queued' || (row.refresh_status === 'refreshing' && row.refresh_requested_at > new Date(Date.now() - 15 * 60e3))) return { ok: false, error: 'A refresh is already running or queued for this restaurant' };
   if (!testUrl && row.refresh_requested_at > new Date(Date.now() - cooldown * 60e3))
     return { ok: false, error: `Refreshed less than ${cooldown} minutes ago. Please wait before refreshing again (protects the restaurant’s site from too many requests).` };
 
@@ -184,6 +184,8 @@ export async function requestMenuRefresh(idx, opts = {}) {
   });
   if (builtIn) {
     // Reading every item's options takes minutes, so it runs in the background; the dashboard shows progress.
+    // Reads run one at a time: it waits as 'queued', and its timeout only starts when it actually begins.
+    await sql`UPDATE restaurants SET refresh_status = 'queued', refresh_progress = 'Waiting for another menu read to finish' WHERE idx = ${idx} AND refresh_request_id = ${requestId}`;
     const job = runReader(idx, requestId, row);
     if (opts.wait) return job;
     job.catch(e => console.error('menu reader', idx, e.message));
@@ -227,9 +229,10 @@ async function runReader(idx, requestId, row) {
   const progress = (done, total) => sql`UPDATE restaurants SET refresh_progress = ${`Reading options: ${done} of ${total} items`}
                                         WHERE idx = ${idx} AND refresh_request_id = ${requestId}`.catch(() => {});
   try {
-    await sql`UPDATE restaurants SET refresh_progress = 'Opening the ordering page', refresh_error = NULL WHERE idx = ${idx}`;
     const { readMenu } = await import('./_menureader.js');
-    out = await readMenu({ orderingUrl: row.ordering_url, website: row.website, onProgress: progress });
+    out = await readMenu({ orderingUrl: row.ordering_url, website: row.website, onProgress: progress,
+      onStart: () => sql`UPDATE restaurants SET refresh_status = 'refreshing', refresh_requested_at = now(), refresh_progress = 'Opening the ordering page', refresh_error = NULL
+                         WHERE idx = ${idx} AND refresh_request_id = ${requestId}`.catch(() => {}) });
   } catch (e) {
     await sql`UPDATE restaurants SET refresh_progress = NULL WHERE idx = ${idx}`;
     return fail(idx, `Menu reader could not read ${row.ordering_url}: ${e.message}. Previous menu kept.`, requestId);
@@ -270,7 +273,7 @@ async function runReader(idx, requestId, row) {
 export async function abandonInterruptedRefreshes() {
   await sql`UPDATE restaurants SET refresh_status = 'error', refresh_progress = NULL,
               refresh_error = 'Interrupted because the dashboard restarted. Previous menu kept; refresh again.'
-            WHERE refresh_status = 'refreshing'`;
+            WHERE refresh_status IN ('refreshing', 'queued')`;
 }
 
 // Confirms a street address is a real place (OpenStreetMap Nominatim, 1 request per second as its policy asks).
